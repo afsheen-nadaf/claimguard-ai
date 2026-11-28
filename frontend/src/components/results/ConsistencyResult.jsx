@@ -12,7 +12,40 @@ const FLAG_TONE = {
   CROSS_EVIDENCE_PHOTO_MISMATCH: "warning",
 };
 
-export default function ConsistencyResult({ result, status }) {
+const COMPARISON_ROWS = [
+  { key: "claimantName", claimKey: "claimantName", label: "Claimant Name" },
+  { key: "policyNumber", claimKey: "policyNumber", label: "Policy Number" },
+  { key: "claimType", claimKey: "claimType", label: "Claim Type" },
+  { key: "incidentDate", claimKey: "incidentDate", label: "Incident Date" },
+  { key: "claimAmountINR", claimKey: "claimAmountINR", label: "Claim Amount (INR)" },
+];
+
+function formatFieldVal(key, val) {
+  if (val === null || val === undefined || val === "") return "—";
+  if (key === "claimAmountINR") {
+    const n = Number(val);
+    return Number.isFinite(n) ? `₹${n.toLocaleString("en-IN")}` : String(val);
+  }
+  return String(val);
+}
+
+function isDifferent(key, a, b) {
+  if (a === null || a === undefined || a === "" || b === null || b === undefined || b === "") {
+    return false;
+  }
+  if (key === "claimAmountINR") {
+    const na = Number(a);
+    const nb = Number(b);
+    if (!Number.isFinite(na) || !Number.isFinite(nb)) return false;
+    return Math.abs(na - nb) > 1;
+  }
+  if (key === "incidentDate") {
+    return String(a).trim().slice(0, 10) !== String(b).trim().slice(0, 10);
+  }
+  return String(a).trim().toLowerCase() !== String(b).trim().toLowerCase();
+}
+
+export default function ConsistencyResult({ result, status, claim = null, documents = [] }) {
   if (!result) {
     const message = status === "error"
       ? "The consistency check failed before it could return a result."
@@ -38,11 +71,15 @@ export default function ConsistencyResult({ result, status }) {
     result.status === "SKIPPED" ||
     result.state === "skipped";
 
+  const docsWithExtracted = (Array.isArray(documents) ? documents : []).filter(
+    (d) => d?.extractedData && typeof d.extractedData === "object"
+  );
+
   if (isSkipped) {
     return (
       <Callout tone="info">
         <strong className="font-semibold text-purple-100">
-          Document & image consistency skipped.
+          Document &amp; image consistency skipped.
         </strong>
         <p className="text-purple-200">
           {result.skipReason || result.message || "There was not enough eligible evidence to compare."}
@@ -89,7 +126,7 @@ export default function ConsistencyResult({ result, status }) {
 
       {isIncomplete && (
         <Callout tone="warning">
-          <strong className="font-semibold text-amber-100">Document & image consistency check incomplete.</strong>
+          <strong className="font-semibold text-amber-100">Document &amp; image consistency check incomplete.</strong>
           <p className="text-sm text-amber-200">
             {result.message ||
               evidenceComparison?.summary ||
@@ -121,6 +158,75 @@ export default function ConsistencyResult({ result, status }) {
             errors, camera angles, or lighting.
           </p>
         </Callout>
+      )}
+
+      {/* Side-by-Side Submitted Claim vs Extracted Document Fields */}
+      {claim && docsWithExtracted.length > 0 && (
+        <div className="border border-purple-700/40 rounded-xl p-4 bg-purple-950/30 space-y-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Icon name="file" size={18} className="text-purple-300" />
+            <strong className="text-sm font-semibold text-purple-100">
+              Submitted Claim vs. Extracted Document Fields
+            </strong>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-purple-800/50 text-left uppercase tracking-wider text-purple-300">
+                  <th className="py-2 pr-3">Field</th>
+                  <th className="py-2 px-3">Submitted Claim</th>
+                  {docsWithExtracted.map((doc, i) => (
+                    <th key={`${doc.s3Key || doc.name}-${i}`} className="py-2 px-3">
+                      {doc.originalName || doc.name || `Doc ${i + 1}`}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-purple-800/30">
+                {COMPARISON_ROWS.map((row) => {
+                  const submittedVal = claim[row.claimKey];
+                  const extractedVals = docsWithExtracted.map(
+                    (d) => d.extractedData?.[row.key]
+                  );
+                  const rowHasMismatch = extractedVals.some(
+                    (ev) => isDifferent(row.key, submittedVal, ev)
+                  );
+                  return (
+                    <tr
+                      key={row.key}
+                      className={rowHasMismatch ? "bg-amber-950/35" : ""}
+                    >
+                      <td className="py-2.5 pr-3 font-semibold text-purple-200">
+                        {row.label}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-white">
+                        {formatFieldVal(row.key, submittedVal)}
+                      </td>
+                      {extractedVals.map((ev, idx) => {
+                        const diff = isDifferent(row.key, submittedVal, ev);
+                        return (
+                          <td
+                            key={idx}
+                            className={`py-2.5 px-3 font-mono ${
+                              diff ? "text-amber-300 font-bold" : "text-purple-100"
+                            }`}
+                          >
+                            {formatFieldVal(row.key, ev)}
+                            {diff && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-[10px] uppercase">
+                                Diff
+                              </span>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
 
       {hasPhotoComparison && (

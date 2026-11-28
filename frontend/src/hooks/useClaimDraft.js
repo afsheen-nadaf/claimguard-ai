@@ -17,8 +17,6 @@ function withWorkflowStep(current, step) {
     : { ...current, step };
 }
 
-// Maps Bedrock extraction output fields to the claim-form field names.
-// Only these fields are auto-filled from uploaded documents.
 const EXTRACTION_FIELD_MAP = {
   claimantName: "claimantName",
   policyNumber: "policyNumber",
@@ -29,8 +27,6 @@ const EXTRACTION_FIELD_MAP = {
   incidentDescription: "description",
 };
 
-// Synonyms: documents may use different terms for the same claim type.
-// In India, "motor" insurance = "auto" insurance. Keys are lowercased.
 const CLAIM_TYPE_SYNONYMS = {
   motor: "Auto",
   vehicle: "Auto",
@@ -48,20 +44,15 @@ const CLAIM_TYPE_SYNONYMS = {
   abroad: "Travel",
 };
 
-// Match an extracted claim-type string against the canonical CLAIM_TYPES.
-// The model may return "auto", "Auto", "motor insurance", etc.
 function normalizeClaimType(value) {
   if (!value || typeof value !== "string") return null;
   const lower = value.trim().toLowerCase();
 
-  // First try a direct match against canonical types.
   const direct = CLAIM_TYPES.find(
     (t) => t.toLowerCase() === lower || lower.includes(t.toLowerCase())
   );
   if (direct) return direct;
 
-  // Then check the synonym table — look for any synonym key that appears
-  // as a substring in the extracted value (e.g. "motor insurance" → "motor").
   for (const [synonym, canonical] of Object.entries(CLAIM_TYPE_SYNONYMS)) {
     if (lower.includes(synonym)) {
       return canonical;
@@ -71,15 +62,6 @@ function normalizeClaimType(value) {
   return null;
 }
 
-// Given an extractedData object from the extraction endpoint, return a
-// partial form patch containing only fields that are currently empty and
-// for which the extracted value is non-null and valid. Returns:
-// - patch: the field values to merge into the form
-// - filledFields: field names that were filled (were empty, now have values)
-// - skippedFields: field names that were present in the extracted data but
-//   skipped because the form field was already filled (by the user or by
-//   an earlier document's extraction). This lets the UI distinguish "the
-//   document had no extractable fields" from "fields were already filled."
 function buildExtractionPatch(extractedData, currentForm) {
   if (!extractedData || typeof extractedData !== "object") {
     return { patch: {}, filledFields: [], skippedFields: [] };
@@ -93,7 +75,6 @@ function buildExtractionPatch(extractedData, currentForm) {
     const rawValue = extractedData[extractKey];
     if (rawValue === null || rawValue === undefined || rawValue === "") continue;
 
-    // Never overwrite a field the user has already filled.
     if (currentForm[formKey] && String(currentForm[formKey]).trim() !== "") {
       skippedFields.push(formKey);
       continue;
@@ -129,8 +110,6 @@ function buildExtractionPatch(extractedData, currentForm) {
   return { patch, filledFields, skippedFields };
 }
 
-// Holds the in-progress claim so the user can move between steps
-// without losing what they typed or selected.
 export function useClaimDraft() {
   const [workflow, setWorkflow] = useState(1);
   const step = typeof workflow === "number" ? workflow : workflow.step;
@@ -145,23 +124,13 @@ export function useClaimDraft() {
   const [touched, setTouched] = useState({});
   const [attempted, setAttempted] = useState(false);
 
-  // Each file can now also contain:
-  // s3Key, contentType, extractionStatus, extractionError, extractedData,
-  // extractedFields (the form fields filled from this document)
   const [files, setFiles] = useState([]);
-
   const [fileMessages, setFileMessages] = useState([]);
   const [submitError, setSubmitError] = useState("");
-
-  // Tracks which form fields were pre-filled from document extraction,
-  // and which file contributed them. Shape: { [formField]: fileName }
   const [prefilledFields, setPrefilledFields] = useState({});
 
   const claimIdRef = useRef(null);
 
-  // Lazily generate the claim ID so it exists before the first upload
-  // (the upload places files under incoming/{claimId}/, which the
-  // evidence-relevance endpoint requires).
   const ensureClaimId = useCallback(() => {
     if (!claimIdRef.current) {
       claimIdRef.current = newClaimId();
@@ -189,8 +158,6 @@ export function useClaimDraft() {
     []
   );
 
-  // Update one file entry in state by id. Defined before uploadAndExtract
-  // and addFiles so they can reference it without a forward declaration.
   const patchFile = useCallback((id, patch) => {
     setFiles((cur) =>
       cur.map((file) =>
@@ -201,10 +168,8 @@ export function useClaimDraft() {
     );
   }, []);
 
-  // Upload evidence files and extract fields from PDF documents only.
   const uploadAndExtract = useCallback(
     async (entry, claimId) => {
-      // 1. Upload to S3 via presigned URL.
       try {
         const uploaded = await uploadDocument(
           entry.file,
@@ -216,6 +181,7 @@ export function useClaimDraft() {
           status: "done",
           progress: 1,
           s3Key: uploaded.key,
+          originalName: entry.file.name,
           contentType: uploaded.contentType,
         });
 
@@ -224,7 +190,6 @@ export function useClaimDraft() {
           return;
         }
 
-        // 2. Auto-extract fields via Bedrock (non-blocking on submit).
         patchFile(entry.id, { extractionStatus: "extracting" });
 
         try {
@@ -236,7 +201,6 @@ export function useClaimDraft() {
           const extractedData =
             result && result.extractedData ? result.extractedData : null;
 
-          // 3. Merge extracted fields into the form (only empty fields).
           if (extractedData) {
             setForm((cur) => {
               const { patch, filledFields, skippedFields } = buildExtractionPatch(
@@ -245,7 +209,6 @@ export function useClaimDraft() {
               );
 
               if (filledFields.length > 0) {
-                // Record which file contributed which fields.
                 setPrefilledFields((prev) => {
                   const next = { ...prev };
                   for (const field of filledFields) {
@@ -275,7 +238,6 @@ export function useClaimDraft() {
             });
           }
         } catch (extractError) {
-          // Extraction failed — the file is still uploaded and usable.
           patchFile(entry.id, {
             extractionStatus: "failed",
             extractionError:
@@ -368,6 +330,7 @@ export function useClaimDraft() {
           accepted.push({
             id: `f${++fileCounter}`,
             file,
+            originalName: file.name,
             category,
             status: "uploading",
             progress: 0,
@@ -389,12 +352,7 @@ export function useClaimDraft() {
 
       if (accepted.length) {
         setFiles((cur) => [...cur, ...accepted]);
-
-        // Kick off uploads immediately for each accepted file.
-        // The claim ID is generated here so files land under
-        // incoming/{claimId}/, which evidence-relevance requires.
         const claimId = ensureClaimId();
-
         for (const entry of accepted) {
           uploadAndExtract(entry, claimId);
         }
@@ -412,10 +370,7 @@ export function useClaimDraft() {
     setFiles((cur) => {
       const removed = cur.find((file) => file.id === id);
       if (removed) {
-        const removedName = removed.file.name;
-        // Clean up prefilledFields entries that referenced this file.
-        // Only remove the tracking entry — the form field value itself
-        // stays, since the user may have already edited it.
+        const removedName = removed.originalName || removed.file.name;
         setPrefilledFields((prev) => {
           const next = {};
           for (const [field, fileName] of Object.entries(prev)) {
@@ -455,11 +410,6 @@ export function useClaimDraft() {
     ...(claimantNameError ? { claimantName: claimantNameError } : {}),
   };
 
-  // Files now upload immediately when added in the Documents step, so
-  // submit only needs to verify all uploads finished and pass the S3
-  // keys + claim snapshot to the screening runner. This guards against
-  // three blocking conditions: invalid form, no files, or files that
-  // are still uploading or failed to upload.
   const submit = useCallback(
     (onReady) => {
       if (
@@ -484,9 +434,6 @@ export function useClaimDraft() {
         return;
       }
 
-      // Defensive guard: if any file is still uploading, its s3Key is null,
-      // which would silently break the screening checks. Block submit and
-      // tell the user to wait.
       const stillUploading = files.filter((f) => f.status !== "done");
       if (stillUploading.length > 0) {
         setSubmitError(
@@ -495,7 +442,6 @@ export function useClaimDraft() {
         return;
       }
 
-      // Extra guard: every file must have a non-null s3Key before screening.
       const missingKeys = files.filter((f) => !f.s3Key);
       if (missingKeys.length > 0) {
         setSubmitError(
@@ -506,9 +452,6 @@ export function useClaimDraft() {
 
       const claimId = ensureClaimId();
 
-      // Pass the S3 object keys and content types to the screening runner.
-      // Include extractedData so consistency checks can compare document fields
-      // without calling the extraction backend again.
       onReady({
         claimId,
         claim: {
@@ -516,7 +459,8 @@ export function useClaimDraft() {
           claimantName: String(form.claimantName || "").trim(),
         },
         documents: files.map((file) => ({
-          name: file.file.name,
+          name: file.originalName || file.file.name,
+          originalName: file.originalName || file.file.name,
           size: file.file.size,
           type: file.contentType || file.file.type,
           s3Key: file.s3Key,
@@ -526,7 +470,7 @@ export function useClaimDraft() {
 
       reset();
     },
-    [files, form, reset, ensureClaimId]
+    [files, form, reset, ensureClaimId, claimantNameError]
   );
 
   return {
