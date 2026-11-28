@@ -15,6 +15,7 @@ import OutlierResult from "../components/results/OutlierResult";
 import PolicyResult from "../components/results/PolicyResult";
 import ImageForensicsSection from "../components/results/forensics/ImageForensicsSection";
 import { CHECKS } from "../lib/checks";
+import { downloadClaimReportPdf } from "../lib/downloadReportPdf";
 import {
   calculateRiskScore,
   CHECK_ORDER,
@@ -76,6 +77,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
   const [costCurrency, setCostCurrency] = useState("USD");
   const [previewDoc, setPreviewDoc] = useState(null);
   const [loadingDocKey, setLoadingDocKey] = useState(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   if (!record) {
     return (
@@ -200,14 +202,22 @@ export default function ResultsPage({ record, onRetry, navigate }) {
     }
   }
 
-  function handleDownloadReport() {
-    const prevOpen = rawJsonOpen;
-    setRawJsonOpen(true);
-    toast("Choose 'Save as PDF' in the print dialog to download the PDF report.");
-    setTimeout(() => {
-      window.print();
-      setTimeout(() => setRawJsonOpen(prevOpen), 250);
-    }, 80);
+  async function handleDownloadReport() {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      await downloadClaimReportPdf({
+        record,
+        screeningChecks,
+        summary,
+        riskScore,
+      });
+      toast.success("PDF report downloaded");
+    } catch (err) {
+      toast.error(err?.message || "Could not generate PDF report");
+    } finally {
+      setDownloadingPdf(false);
+    }
   }
 
   async function handleViewDocument(doc) {
@@ -250,82 +260,55 @@ export default function ResultsPage({ record, onRetry, navigate }) {
   ];
 
   return (
-    <div className="min-h-screen bg-[#0f0b14] print:bg-white print:text-black">
-      <style>{`
-        @media print {
-          .no-print, nav, aside { display: none !important; }
-          * {
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-            text-shadow: none !important;
-            backdrop-filter: none !important;
-            opacity: 1 !important;
-          }
-          body,
-          section,
-          section > div,
-          .rounded-2xl {
-            background: #ffffff !important;
-            color: #111827 !important;
-            border-color: #d1d5db !important;
-            box-shadow: none !important;
-          }
-          section, .rounded-2xl {
-            break-inside: avoid;
-          }
-          p, span, li, td, th, dt, dd, h1, h2, h3, h4 {
-            color: #111827 !important;
-          }
-        }
-      `}</style>
+    <div className="min-h-screen bg-[#0f0b14]">
       <ScrollProgress />
 
       {/* Breadcrumbs */}
-      <div className="no-print bg-[#1a1425]/40 backdrop-blur-sm border-b border-purple-900/10">
+      <div className="bg-[#1a1425]/40 backdrop-blur-sm border-b border-purple-900/10">
         <div className="max-w-[1920px] mx-auto px-6 py-3">
           <Breadcrumbs items={breadcrumbItems} />
         </div>
       </div>
 
       {/* Sticky Header */}
-      <div className="sticky top-0 z-40 bg-[#1a1425]/95 backdrop-blur-xl border-b border-purple-800/20 shadow-2xl print:static print:bg-white print:text-black print:shadow-none">
+      <div className="sticky top-0 z-40 bg-[#1a1425]/95 backdrop-blur-xl border-b border-purple-800/20 shadow-2xl">
         <div className="max-w-[1920px] mx-auto px-6 py-5">
           <div className="flex items-start justify-between gap-6 flex-wrap">
             <div className="flex-1 min-w-0">
               <span className="inline-block text-[10px] font-bold tracking-[0.15em] text-purple-400 uppercase mb-2">
                 Claim Screening Results
               </span>
-              <h1 className="text-3xl font-bold text-white tracking-tight mb-3 truncate print:text-black">
+              <h1 className="text-3xl font-bold text-white tracking-tight mb-3 truncate">
                 Claim #{record.id}
               </h1>
               <div className="flex items-center gap-4 flex-wrap text-sm">
                 {claim.claimantName && (
                   <>
-                    <span className="flex items-center gap-2 text-purple-100 print:text-black">
+                    <span className="flex items-center gap-2 text-purple-100">
                       <Icon name="user" size={14} className="text-purple-300" />
                       <span className="font-semibold">{claim.claimantName}</span>
                     </span>
                     <span className="text-purple-700">•</span>
                   </>
                 )}
-                <span className="flex items-center gap-2 text-purple-200 print:text-black">
+                <span className="flex items-center gap-2 text-purple-200">
                   <Icon name="calendar" size={14} className="text-purple-300" />
                   <span className="font-medium">{formatDateTime(record.submittedAt)}</span>
                 </span>
                 <span className="text-purple-700">•</span>
-                <span className="flex items-center gap-2 text-purple-200 print:text-black">
+                <span className="flex items-center gap-2 text-purple-200">
                   <Icon name="clipboard" size={14} className="text-purple-300" />
                   <span className="font-medium">{claim.policyNumber}</span>
                 </span>
                 <span className="text-purple-700">•</span>
-                <span className="flex items-center gap-2 text-purple-200 print:text-black">
+                <span className="flex items-center gap-2 text-purple-200">
                   <Icon name="tag" size={14} className="text-purple-300" />
                   <span className="font-medium">{claim.claimType}</span>
                 </span>
-                <span className="no-print text-purple-700">•</span>
+                <span className="text-purple-700">•</span>
                 <button
                   type="button"
-                  className="no-print flex items-center gap-2 text-purple-400 hover:text-purple-300 font-semibold transition-colors"
+                  className="flex items-center gap-2 text-purple-400 hover:text-purple-300 font-semibold transition-colors"
                   onClick={copyId}
                 >
                   <Icon name="copy" size={14} />
@@ -333,14 +316,15 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                 </button>
               </div>
             </div>
-            <div className="no-print flex items-center gap-3 flex-shrink-0">
+            <div className="flex items-center gap-3 flex-shrink-0">
               <button
                 type="button"
-                className="px-4 py-2.5 bg-purple-700/80 text-white border border-purple-500/40 rounded-xl font-semibold hover:bg-purple-600 transition-all flex items-center gap-2 shadow-lg"
+                disabled={downloadingPdf}
+                className="px-4 py-2.5 bg-purple-700/80 text-white border border-purple-500/40 rounded-xl font-semibold hover:bg-purple-600 transition-all flex items-center gap-2 shadow-lg disabled:opacity-50"
                 onClick={handleDownloadReport}
               >
                 <Icon name="download" size={16} />
-                <span>Download Report</span>
+                <span>{downloadingPdf ? "Generating PDF..." : "Download Report"}</span>
               </button>
               <button
                 type="button"
@@ -357,29 +341,14 @@ export default function ResultsPage({ record, onRetry, navigate }) {
 
       {/* Main Layout */}
       <div className="max-w-[1920px] mx-auto flex">
-        <div className="no-print">
-          <StickyNavSidebar
-            riskScore={riskScore}
-            flaggedChecks={flaggedChecks}
-            passedChecks={passedChecks}
-            skippedChecks={skippedChecks}
-          />
-        </div>
+        <StickyNavSidebar
+          riskScore={riskScore}
+          flaggedChecks={flaggedChecks}
+          passedChecks={passedChecks}
+          skippedChecks={skippedChecks}
+        />
 
         <main className="flex-1 min-w-0 px-6 py-10 lg:px-12">
-          {/* Print-only Audit Header Block */}
-          <div className="hidden print:block mb-6 p-4 border border-zinc-300 rounded-lg">
-            <div className="text-xs font-bold uppercase tracking-wider text-zinc-600">
-              ClaimGuard AI — Adjuster Screening Audit Report
-            </div>
-            <div className="text-sm mt-1">
-              Claim ID: <strong>{record.id}</strong> · Risk Score: <strong>{riskScore}/100</strong> · Generated: {new Date().toISOString()}
-            </div>
-            <div className="text-xs text-zinc-600 mt-1">
-              Human Review Notice: Screening results are decision-support signals for human adjuster review, not automated fraud determinations.
-            </div>
-          </div>
-
           {/* Overview Section */}
           <section id="section-overview" data-section className="mb-16 scroll-mt-32">
             <div className="grid lg:grid-cols-[420px,1fr] gap-6">
@@ -478,7 +447,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                   {summary.key === "review" && firstFlaggedCheck && (
                     <button
                       type="button"
-                      className="no-print mt-3 inline-flex items-center gap-2 text-sm font-semibold text-purple-300 hover:text-white transition-colors"
+                      className="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-purple-300 hover:text-white transition-colors"
                       onClick={() => scrollToCheck(firstFlaggedCheck)}
                     >
                       Review {CHECKS[firstFlaggedCheck].title}
@@ -490,7 +459,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                     onRetry && (
                       <button
                         type="button"
-                        className="no-print mt-3 inline-flex items-center gap-2 text-sm font-semibold text-purple-300 hover:text-white transition-colors"
+                        className="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-purple-300 hover:text-white transition-colors"
                         onClick={() => onRetry(record, firstRetryableCheck)}
                       >
                         Retry {CHECKS[firstRetryableCheck].title}
@@ -500,7 +469,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                   {summary.key === "clear" && (
                     <button
                       type="button"
-                      className="no-print mt-3 inline-flex items-center gap-2 text-sm font-semibold text-purple-300 hover:text-white transition-colors"
+                      className="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-purple-300 hover:text-white transition-colors"
                       onClick={() => navigate("/history")}
                     >
                       Return to claim history
@@ -660,7 +629,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                 <Icon name="chart" size={22} className="text-purple-400" />
                 <span>Pipeline Metrics &amp; Service Cost Breakdown</span>
               </h2>
-              <div className="no-print inline-flex rounded-xl bg-[#1a1425] border border-purple-700/40 p-1 text-xs font-semibold">
+              <div className="inline-flex rounded-xl bg-[#1a1425] border border-purple-700/40 p-1 text-xs font-semibold">
                 <button
                   type="button"
                   onClick={() => setCostCurrency("USD")}
@@ -862,7 +831,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                             type="button"
                             disabled={loadingDocKey === docKey}
                             onClick={() => handleViewDocument(d)}
-                            className="no-print px-3.5 py-2 rounded-xl text-xs font-semibold bg-purple-800/60 text-purple-100 border border-purple-600/40 hover:bg-purple-700/70 hover:text-white transition-all flex items-center gap-1.5 flex-shrink-0 disabled:opacity-50"
+                            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-purple-800/60 text-purple-100 border border-purple-600/40 hover:bg-purple-700/70 hover:text-white transition-all flex items-center gap-1.5 flex-shrink-0 disabled:opacity-50"
                           >
                             <Icon name="eye" size={14} />
                             <span>{loadingDocKey === docKey ? "Loading..." : "View"}</span>
@@ -955,7 +924,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                 <button
                   type="button"
                   onClick={copyRawJson}
-                  className="no-print px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#251d33] text-purple-100 border border-purple-700/40 hover:bg-[#2d2440] transition-colors flex items-center gap-1.5"
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#251d33] text-purple-100 border border-purple-700/40 hover:bg-[#2d2440] transition-colors flex items-center gap-1.5"
                 >
                   <Icon name="copy" size={14} />
                   <span>{copiedJson ? "Copied JSON" : "Copy JSON"}</span>
