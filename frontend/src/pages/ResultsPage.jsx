@@ -24,7 +24,7 @@ import {
 } from "../lib/screening";
 import { formatBytes, formatDate, formatDateTime, formatINR } from "../lib/format";
 
-const INDICATIVE_USD_TO_INR = 85;
+const INDICATIVE_USD_TO_INR = 93.0;
 
 function formatDuration(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return "—";
@@ -59,12 +59,14 @@ function getCheckTelemetry(check) {
   return { durationMs, tokens };
 }
 
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+function getOriginalFileName(doc) {
+  return (
+    doc?.originalName ||
+    doc?.fileName ||
+    doc?.uploadName ||
+    doc?.clientName ||
+    null
+  );
 }
 
 export default function ResultsPage({ record, onRetry, navigate }) {
@@ -198,159 +200,14 @@ export default function ResultsPage({ record, onRetry, navigate }) {
     }
   }
 
-  function handleSavePdf() {
+  function handleDownloadReport() {
     const prevOpen = rawJsonOpen;
     setRawJsonOpen(true);
+    toast("Choose 'Save as PDF' in the print dialog to download the PDF report.");
     setTimeout(() => {
       window.print();
       setTimeout(() => setRawJsonOpen(prevOpen), 250);
     }, 80);
-  }
-
-  function handleDownloadReport() {
-    const generatedAt = new Date().toISOString();
-    const checkRowsHtml = checks
-      .map(({ id: cid, check: c }) => {
-        const state = c.result?.state || c.status || "unknown";
-        const headline = c.result?.label || c.result?.headline || c.error || "Completed";
-        const { durationMs, tokens: checkTokens } = getCheckTelemetry(c);
-        return `<tr>
-          <td><strong>${escapeHtml(CHECKS[cid].title)}</strong></td>
-          <td>${escapeHtml(state.toUpperCase())}</td>
-          <td>${escapeHtml(formatDuration(durationMs))}</td>
-          <td>${checkTokens > 0 ? checkTokens.toLocaleString() : "—"}</td>
-          <td>${escapeHtml(headline)}</td>
-        </tr>`;
-      })
-      .join("");
-
-    const docRowsHtml = (record.documents || [])
-      .map((d) => {
-        const origName = d.originalName || d.name || "Document";
-        const s3Key = d.s3Key || d.key || "—";
-        const storedName = s3Key !== "—" ? s3Key.split("/").pop() : "—";
-        return `<tr>
-          <td><strong>${escapeHtml(origName)}</strong></td>
-          <td><code>${escapeHtml(storedName)}</code></td>
-          <td><code>${escapeHtml(s3Key)}</code></td>
-          <td>${escapeHtml(d.type || d.contentType || "—")}</td>
-        </tr>`;
-      })
-      .join("");
-
-    const costRowsHtml = serviceBreakdown
-      .map(
-        (s) => `<tr>
-          <td><strong>${escapeHtml(s.service)}</strong></td>
-          <td>${escapeHtml(s.modelOrDetail || "")}</td>
-          <td>${escapeHtml(s.usageSummary || "")}</td>
-          <td style="text-align:right;font-family:monospace;">${escapeHtml(formatUsd(s.costUsd))} (${escapeHtml(formatApproxInr(s.costUsd))})</td>
-        </tr>`
-      )
-      .join("");
-
-    const observationsHtml = Array.isArray(record.aiAssessment?.groundedObservations)
-      ? record.aiAssessment.groundedObservations
-          .map(
-            (obs) =>
-              `<li><strong>[${escapeHtml(obs.check)}]</strong> ${escapeHtml(obs.finding)}</li>`
-          )
-          .join("")
-      : "";
-
-    const actionsHtml = Array.isArray(record.aiAssessment?.recommendedAdjusterActions)
-      ? record.aiAssessment.recommendedAdjusterActions
-          .map((act) => `<li>${escapeHtml(act)}</li>`)
-          .join("")
-      : "";
-
-    const html = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <title>ClaimGuard AI Audit Report — ${escapeHtml(record.id)}</title>
-  <style>
-    body { font-family: Arial, sans-serif; color: #18181b; margin: 32px; line-height: 1.5; }
-    h1 { margin: 0 0 6px; font-size: 22px; }
-    .meta { color: #52525b; font-size: 13px; margin-bottom: 16px; }
-    .banner { background: #fffbeb; border: 1px solid #f59e0b; border-radius: 8px; padding: 10px 14px; font-size: 12px; color: #78350f; margin-bottom: 20px; }
-    h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 0.06em; color: #4c1d95; border-bottom: 1px solid #e4e4e7; padding-bottom: 6px; margin-top: 24px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
-    th, td { border: 1px solid #e4e4e7; padding: 8px 10px; text-align: left; }
-    th { background: #f4f4f5; }
-    code { font-size: 11px; word-break: break-all; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 12px; }
-    .kpi { border: 1px solid #e4e4e7; border-radius: 8px; padding: 12px; background: #fafafa; }
-    .kpi-label { font-size: 11px; color: #71717a; text-transform: uppercase; }
-    .kpi-val { font-size: 17px; font-weight: bold; margin-top: 4px; }
-    pre { background: #f4f4f5; border: 1px solid #e4e4e7; border-radius: 8px; padding: 12px; font-size: 11px; overflow-x: auto; }
-    .note { font-size: 12px; color: #71717a; margin-top: 18px; }
-  </style>
-</head>
-<body>
-  <h1>ClaimGuard AI — Adjuster Screening Audit Report</h1>
-  <div class="meta">
-    Claim ID: <strong>${escapeHtml(record.id)}</strong> · Status: <strong>${escapeHtml(summary.title)}</strong> · Generated: ${escapeHtml(generatedAt)}
-  </div>
-  <div class="banner">
-    <strong>Human Review Notice:</strong> Screening outputs and risk indicators are decision-support signals for human adjuster review and do not constitute an automated fraud determination or final coverage decision.
-  </div>
-
-  <div class="kpi-grid">
-    <div class="kpi"><div class="kpi-label">Risk Score</div><div class="kpi-val">${riskScore} / 100</div></div>
-    <div class="kpi"><div class="kpi-label">Flagged / Passed</div><div class="kpi-val">${flaggedChecks.length} / ${passedChecks.length}</div></div>
-    <div class="kpi"><div class="kpi-label">Pipeline Runtime</div><div class="kpi-val">${escapeHtml(formatDuration(runMetrics?.totalDurationMs))}</div></div>
-    <div class="kpi"><div class="kpi-label">Est. Run Cost</div><div class="kpi-val">${escapeHtml(formatUsd(runMetrics?.totalCostUsd))} (${escapeHtml(formatApproxInr(runMetrics?.totalCostUsd))})</div></div>
-  </div>
-
-  <h2>Claim Details</h2>
-  <table>
-    <tr><th>Claimant</th><td>${escapeHtml(claim.claimantName || "—")}</td><th>Policy Number</th><td>${escapeHtml(claim.policyNumber || "—")}</td></tr>
-    <tr><th>Claim Type</th><td>${escapeHtml(claim.claimType || "—")}</td><th>Incident Date</th><td>${escapeHtml(formatDate(claim.incidentDate))}</td></tr>
-    <tr><th>Claim Amount</th><td>${escapeHtml(formatINR(claim.claimAmountINR))}</td><th>Submitted</th><td>${escapeHtml(formatDateTime(record.submittedAt))}</td></tr>
-  </table>
-
-  <h2>AI Narrative Synthesis</h2>
-  <p>${escapeHtml(record.aiAssessment?.executiveSummary || "No AI narrative available.")}</p>
-  ${observationsHtml ? `<ul>${observationsHtml}</ul>` : ""}
-  ${actionsHtml ? `<p><strong>Suggested Verification Steps:</strong></p><ul>${actionsHtml}</ul>` : ""}
-
-  <h2>Screening Checks &amp; Latency</h2>
-  <table>
-    <thead><tr><th>Check</th><th>Status</th><th>Duration</th><th>Tokens</th><th>Summary</th></tr></thead>
-    <tbody>${checkRowsHtml}</tbody>
-  </table>
-
-  <h2>Uploaded Documents &amp; S3 Keys</h2>
-  <table>
-    <thead><tr><th>Original File Name</th><th>S3 File Name</th><th>S3 Key</th><th>Type</th></tr></thead>
-    <tbody>${docRowsHtml || `<tr><td colspan="4">No documents attached.</td></tr>`}</tbody>
-  </table>
-
-  <h2>Bedrock Tokens &amp; Service Cost Breakdown</h2>
-  <p>Tokens — Input: <strong>${Number(tokens.inputTokens || 0).toLocaleString()}</strong> · Output: <strong>${Number(tokens.outputTokens || 0).toLocaleString()}</strong> · Cache Read: <strong>${Number(tokens.cacheReadInputTokens || 0).toLocaleString()}</strong> · Cache Write: <strong>${Number(tokens.cacheWriteInputTokens || 0).toLocaleString()}</strong> · Total: <strong>${Number(tokens.totalTokens || 0).toLocaleString()}</strong></p>
-  <table>
-    <thead><tr><th>AWS Service</th><th>Component</th><th>Usage</th><th style="text-align:right;">Est. Cost</th></tr></thead>
-    <tbody>${costRowsHtml || `<tr><td colspan="4">Run metrics recorded after pipeline completion.</td></tr>`}</tbody>
-  </table>
-
-  <h2>Raw Screening Payload (JSON)</h2>
-  <pre>${escapeHtml(JSON.stringify(record, null, 2))}</pre>
-
-  <p class="note">${escapeHtml(runMetrics?.pricingBasis || "AWS Step Functions & Lambda official pricing rates + ap-southeast-2 Bedrock/DynamoDB/S3 rates (estimated per run). Indicative INR conversion uses ₹85 = $1.")}</p>
-</body>
-</html>`;
-
-    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `claimguard-report-${record.id}.html`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    toast.success("Detailed audit report downloaded");
   }
 
   async function handleViewDocument(doc) {
@@ -364,7 +221,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
       const data = await fetchDocumentViewUrl(record.id, docKey);
       setPreviewDoc({
         url: data.url,
-        name: doc.originalName || doc.name || data.name,
+        name: getOriginalFileName(doc) || doc.name || data.name,
         contentType: doc.type || doc.contentType || data.contentType || "",
       });
     } catch (error) {
@@ -456,18 +313,10 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                 </button>
               </div>
             </div>
-            <div className="no-print flex items-center gap-2.5 flex-wrap flex-shrink-0">
+            <div className="no-print flex items-center gap-3 flex-shrink-0">
               <button
                 type="button"
                 className="px-4 py-2.5 bg-purple-700/80 text-white border border-purple-500/40 rounded-xl font-semibold hover:bg-purple-600 transition-all flex items-center gap-2 shadow-lg"
-                onClick={handleSavePdf}
-              >
-                <Icon name="file" size={16} />
-                <span>Save as PDF</span>
-              </button>
-              <button
-                type="button"
-                className="px-4 py-2.5 bg-[#251d33] text-purple-100 border border-purple-700/40 rounded-xl font-semibold hover:bg-[#2d2440] transition-all flex items-center gap-2"
                 onClick={handleDownloadReport}
               >
                 <Icon name="download" size={16} />
@@ -498,6 +347,19 @@ export default function ResultsPage({ record, onRetry, navigate }) {
         </div>
 
         <main className="flex-1 min-w-0 px-6 py-10 lg:px-12">
+          {/* Print-only Audit Header Block */}
+          <div className="hidden print:block mb-6 p-4 border border-zinc-300 rounded-lg">
+            <div className="text-xs font-bold uppercase tracking-wider text-zinc-600">
+              ClaimGuard AI — Adjuster Screening Audit Report
+            </div>
+            <div className="text-sm mt-1">
+              Claim ID: <strong>{record.id}</strong> · Risk Score: <strong>{riskScore}/100</strong> · Generated: {new Date().toISOString()}
+            </div>
+            <div className="text-xs text-zinc-600 mt-1">
+              Human Review Notice: Screening results are decision-support signals for human adjuster review, not automated fraud determinations.
+            </div>
+          </div>
+
           {/* Overview Section */}
           <section id="section-overview" data-section className="mb-16 scroll-mt-32">
             <div className="grid lg:grid-cols-[420px,1fr] gap-6">
@@ -727,7 +589,6 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                     <p className="text-sm text-[#f5f0e8] leading-relaxed mb-2.5">
                       {CHECKS[id].description}
                     </p>
-                    {/* Per-Check Latency & Token Strip */}
                     <div className="flex items-center gap-2 flex-wrap text-xs">
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-950/80 text-purple-200 border border-purple-700/40 font-mono">
                         <Icon name="clock" size={12} className="text-purple-400" />
@@ -880,7 +741,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
 
               <p className="text-xs text-purple-400 pt-2 border-t border-purple-800/40">
                 {runMetrics?.pricingBasis ||
-                  "AWS Step Functions & Lambda official pricing rates + ap-southeast-2 Bedrock/DynamoDB/S3 rates (estimated per run). Indicative INR figures use an approximate ₹85 per USD conversion."}
+                  `AWS Step Functions & Lambda official pricing rates + ap-southeast-2 Bedrock/DynamoDB/S3 rates (estimated per run). Indicative INR figures use ₹${INDICATIVE_USD_TO_INR} per USD.`}
               </p>
             </div>
           </section>
@@ -913,7 +774,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                 />
               </div>
 
-              {/* Documents with both Original Name and S3 Key/Name */}
+              {/* Documents */}
               <div className="bg-gradient-to-br from-[#1a1425]/80 to-[#251d33]/60 backdrop-blur-md border border-purple-700/30 rounded-2xl p-8 shadow-xl">
                 <h3 className="flex items-center gap-3 text-lg font-bold text-white mb-6">
                   <Icon name="file" size={20} className="text-purple-400" />
@@ -922,15 +783,16 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                 <ul className="space-y-3">
                   {record.documents.map((d, i) => {
                     const docKey = d.s3Key || d.key || "";
-                    const originalName = d.originalName || d.name || "Document";
-                    const storedFileName = docKey ? docKey.split("/").pop() : null;
+                    const originalName = getOriginalFileName(d);
+                    const storedFileName = docKey ? docKey.split("/").pop() : d.name || "File";
+                    const primaryTitle = originalName || `Stored file: ${storedFileName}`;
                     const docType = d.type || d.contentType || "";
                     const isPdf =
                       docType === "application/pdf" ||
-                      originalName.toLowerCase().endsWith(".pdf");
+                      primaryTitle.toLowerCase().endsWith(".pdf");
                     return (
                       <li
-                        key={`${originalName}-${i}`}
+                        key={`${primaryTitle}-${i}`}
                         className="flex items-start gap-3 p-4 bg-purple-950/60 border border-purple-800/50 rounded-xl hover:bg-purple-900/60 hover:border-purple-700/50 transition-all group"
                       >
                         <div
@@ -951,7 +813,12 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                           <Icon name={isPdf ? "file" : "image"} size={20} className="text-white" />
                         </div>
                         <div className="flex-1 min-w-0">
-                          <div className="font-semibold text-sm text-white break-all">{originalName}</div>
+                          <div className="font-semibold text-sm text-white break-all">{primaryTitle}</div>
+                          {!originalName && (
+                            <div className="text-[11px] text-amber-300 mt-0.5">
+                              Original upload name not recorded on this claim
+                            </div>
+                          )}
                           <div className="text-xs text-purple-400 flex items-center gap-2 flex-wrap mt-1">
                             <span>{docType || "Document"}</span>
                             {typeof d.size === "number" && (
@@ -961,11 +828,9 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                               </>
                             )}
                           </div>
-                          {storedFileName && (
-                            <div className="text-[11px] text-purple-300 mt-1 break-all">
-                              S3 File: <code className="text-purple-200">{storedFileName}</code>
-                            </div>
-                          )}
+                          <div className="text-[11px] text-purple-300 mt-1 break-all">
+                            S3 File: <code className="text-purple-200">{storedFileName}</code>
+                          </div>
                           {docKey && (
                             <div className="text-[11px] text-purple-400 mt-0.5 break-all">
                               S3 Key: <code>{docKey}</code>
