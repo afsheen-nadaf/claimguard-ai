@@ -294,15 +294,6 @@ export default function ResultsPage({ record, onRetry, navigate }) {
       <ScrollProgress />
       {CHECK_ORDER.some(
         (key) => screeningChecks[key]?.persistenceSource === "authenticated-client"
-      ) && (
-        <div className="mx-auto mt-4 max-w-[1920px] px-6">
-          <div
-            className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100"
-            role="note"
-          >
-            Saved screening output is a browser-submitted snapshot, not an independently attested decision. Verify signals against the source evidence.
-          </div>
-        </div>
       )}
 
       {/* Breadcrumbs */}
