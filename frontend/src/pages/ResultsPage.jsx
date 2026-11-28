@@ -45,29 +45,153 @@ function formatApproxInr(usdVal) {
   return `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
 }
 
+function extractTelemetryBlock(check) {
+  const raw = check?.raw || {};
+  return raw._telemetry || raw.telemetry || null;
+}
+
 function getCheckTelemetry(check) {
   const raw = check?.raw || {};
-  const telemetry = raw._telemetry || raw.telemetry || {};
+  const telemetry = extractTelemetryBlock(check) || {};
   const durationMs =
     telemetry.durationMs ??
     raw.durationMs ??
     (check?.finishedAt && check?.startedAt ? check.finishedAt - check.startedAt : null);
-  const usage = telemetry.bedrockUsage || raw.bedrockUsage || raw.usage || null;
+  const usage = telemetry.bedrock || telemetry.bedrockUsage || raw.bedrockUsage || raw.usage || null;
   const tokens = usage
     ? Number(usage.totalTokens || 0) ||
-      Number(usage.inputTokens || 0) + Number(usage.outputTokens || 0)
+      Number(usage.inputTokens || 0) +
+        Number(usage.outputTokens || 0) +
+        Number(usage.cacheReadInputTokens || 0) +
+        Number(usage.cacheWriteInputTokens || 0)
     : 0;
   return { durationMs, tokens };
 }
 
+function deriveFallbackRunMetrics(checksObj, existingMetrics) {
+  const existingTokens = existingMetrics?.tokens || {};
+  let sumDurationMs = 0;
+  let hasDuration = false;
+
+  let inputTokens = Number(existingTokens.inputTokens || 0);
+  let outputTokens = Number(existingTokens.outputTokens || 0);
+  let cacheReadInputTokens = Number(existingTokens.cacheReadInputTokens || 0);
+  let cacheWriteInputTokens = Number(existingTokens.cacheWriteInputTokens || 0);
+  let hasBedrockUsage = false;
+  let modelId = "amazon.nova-lite-v1:0";
+
+  for (const key of CHECK_ORDER) {
+    const chk = checksObj?.[key];
+    const t = extractTelemetryBlock(chk);
+    if (!t) continue;
+
+    const ms =
+      t.durationMs ??
+      chk?.raw?.durationMs ??
+      (chk?.finishedAt && chk?.startedAt ? chk.finishedAt - chk.startedAt : null);
+    if (Number.isFinite(Number(ms)) && Number(ms) > 0) {
+      sumDurationMs += Number(ms);
+      hasDuration = true;
+    }
+
+    const usage = t.bedrock || t.bedrockUsage || chk?.raw?.bedrockUsage || chk?.raw?.usage;
+    if (usage && typeof usage === "object") {
+      hasBedrockUsage = true;
+      if (usage.modelId) modelId = usage.modelId;
+      inputTokens += Number(usage.inputTokens || 0);
+      outputTokens += Number(usage.outputTokens || 0);
+      cacheReadInputTokens += Number(usage.cacheReadInputTokens || 0);
+      cacheWriteInputTokens += Number(usage.cacheWriteInputTokens || 0);
+    }
+  }
+
+  const totalTokens =
+    Number(existingTokens.totalTokens || 0) ||
+    inputTokens + outputTokens + cacheReadInputTokens + cacheWriteInputTokens;
+
+  const derivedBedrockCostUsd = hasBedrockUsage
+    ? (inputTokens / 1000) * 0.00006 + (outputTokens / 1000) * 0.00024
+    : 0;
+
+  const totalDurationMs =
+    Number.isFinite(Number(existingMetrics?.totalDurationMs)) &&
+    Number(existingMetrics?.totalDurationMs) > 0
+      ? Number(existingMetrics.totalDurationMs)
+      : hasDuration
+        ? sumDurationMs
+        : null;
+
+  const totalCostUsd =
+    existingMetrics?.totalCostUsd != null
+      ? Number(existingMetrics.totalCostUsd)
+      : derivedBedrockCostUsd;
+
+  const existingBreakdown = Array.isArray(existingMetrics?.serviceBreakdown)
+    ? existingMetrics.serviceBreakdown
+    : [];
+
+  const serviceBreakdown =
+    existingBreakdown.length > 0
+      ? existingBreakdown
+      : hasBedrockUsage
+        ? [
+            {
+              service: "Amazon Bedrock",
+              modelOrDetail: `${modelId} (derived from check telemetry)`,
+              usageSummary: `${inputTokens.toLocaleString()} in / ${outputTokens.toLocaleString()} out tokens`,
+              costUsd: derivedBedrockCostUsd,
+            },
+          ]
+        : [];
+
+  return {
+    region: existingMetrics?.region || "ap-southeast-2",
+    totalDurationMs,
+    totalCostUsd,
+    pricingBasis:
+      existingMetrics?.pricingBasis ||
+      (!existingMetrics
+        ? "Derived from per-check Lambda telemetry (record.runMetrics was null on this claim)."
+        : undefined),
+    tokens: {
+      inputTokens,
+      outputTokens,
+      cacheReadInputTokens,
+      cacheWriteInputTokens,
+      totalTokens,
+    },
+    serviceBreakdown,
+  };
+}
+
 function getOriginalFileName(doc) {
-  return (
+  const explicit =
     doc?.originalName ||
     doc?.fileName ||
     doc?.uploadName ||
     doc?.clientName ||
-    null
-  );
+    null;
+  if (explicit) return explicit;
+
+  const s3Key = doc?.s3Key || doc?.key || "";
+  const s3Basename = s3Key ? s3Key.split("/").pop() : "";
+  if (doc?.name && doc.name !== s3Basename) {
+    return doc.name;
+  }
+  return null;
+}
+
+function resolveClaimLocation(claim, evidenceRaw) {
+  if (claim?.location && String(claim.location).trim()) {
+    return String(claim.location).trim();
+  }
+  const items = Array.isArray(evidenceRaw?.evidenceResults) ? evidenceRaw.evidenceResults : [];
+  for (const item of items) {
+    const text = `${item?.detectedContent || ""} ${item?.relevanceExplanation || ""}`;
+    const match = text.match(/\b([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*,\s*Karnataka)\b/);
+    if (match) return match[1];
+  }
+  return "—";
 }
 
 export default function ResultsPage({ record, onRetry, navigate }) {
@@ -134,7 +258,8 @@ export default function ResultsPage({ record, onRetry, navigate }) {
   const riskScore = calculateRiskScore(screeningChecks);
   const { claim } = record;
   const policyHolderName = screeningChecks.policy?.raw?.policyHolderName || null;
-  const runMetrics = record.runMetrics || null;
+  const resolvedLocation = resolveClaimLocation(claim, screeningChecks.evidence?.raw);
+  const runMetrics = deriveFallbackRunMetrics(record.checks, record.runMetrics);
   const tokens = runMetrics?.tokens || {
     inputTokens: 0,
     outputTokens: 0,
@@ -207,7 +332,11 @@ export default function ResultsPage({ record, onRetry, navigate }) {
     setDownloadingPdf(true);
     try {
       await downloadClaimReportPdf({
-        record,
+        record: {
+          ...record,
+          claim: { ...claim, location: resolvedLocation },
+          runMetrics,
+        },
         screeningChecks,
         summary,
         riskScore,
@@ -758,7 +887,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                     { label: "Claim Type", value: claim.claimType },
                     { label: "Incident Date", value: formatDate(claim.incidentDate) },
                     { label: "Claim Amount", value: formatINR(claim.claimAmountINR) },
-                    { label: "Location", value: claim.location },
+                    { label: "Location", value: resolvedLocation },
                   ]}
                 />
               </div>

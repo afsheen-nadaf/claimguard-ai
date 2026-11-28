@@ -23,7 +23,12 @@ BEDROCK_RATES_PER_TOKEN = {
         "cacheWrite": 0.0,
     },
 }
-DEFAULT_BEDROCK_RATE = {"input": 0.06 / 1_000_000, "output": 0.24 / 1_000_000, "cacheRead": 0.015 / 1_000_000, "cacheWrite": 0.0}
+DEFAULT_BEDROCK_RATE = {
+    "input": 0.06 / 1_000_000,
+    "output": 0.24 / 1_000_000,
+    "cacheRead": 0.015 / 1_000_000,
+    "cacheWrite": 0.0,
+}
 
 SFN_TRANSITION_RATE_USD = 0.000025
 LAMBDA_REQUEST_RATE_USD = 0.20 / 1_000_000
@@ -386,12 +391,6 @@ def compute_run_metrics(event, built, agg_duration_ms, agg_memory_mb, agg_usage,
     except (TypeError, ValueError):
         started_ms = None
 
-    total_pipeline_ms = (
-        max(agg_duration_ms, finished_ms - started_ms)
-        if started_ms and finished_ms >= started_ms
-        else agg_duration_ms
-    )
-
     tokens = {
         "inputTokens": agg_usage["inputTokens"],
         "outputTokens": agg_usage["outputTokens"],
@@ -403,16 +402,19 @@ def compute_run_metrics(event, built, agg_duration_ms, agg_memory_mb, agg_usage,
     step_latencies_ms = {"aggregate": agg_duration_ms}
     lambda_invocations = 1  # AggregateResultsFunction
     lambda_gb_seconds = (agg_memory_mb / 1024.0) * (agg_duration_ms / 1000.0)
+    sum_check_duration_ms = 0.0
 
     for check_key, entry in built.items():
         raw = _to_plain(entry.get("raw") or {})
-        telemetry = raw.get("telemetry") if isinstance(raw, dict) else None
+        telemetry = raw.get("_telemetry") or raw.get("telemetry") if isinstance(raw, dict) else None
         mem_mb = FUNCTION_MEMORY_MB.get(check_key, 128)
-        dur_ms = 250  # conservative default if a check did not emit telemetry
+        dur_ms = 250.0
         if isinstance(telemetry, dict):
-            dur_ms = int(telemetry.get("durationMs") or dur_ms)
-            mem_mb = int(telemetry.get("memoryMb") or mem_mb)
-            b = telemetry.get("bedrock")
+            if telemetry.get("durationMs") is not None:
+                dur_ms = float(telemetry.get("durationMs") or 0)
+            if telemetry.get("memoryMb") is not None:
+                mem_mb = int(telemetry.get("memoryMb") or mem_mb)
+            b = telemetry.get("bedrock") or telemetry.get("bedrockUsage")
             if isinstance(b, dict):
                 tokens["inputTokens"] += int(b.get("inputTokens") or 0)
                 tokens["outputTokens"] += int(b.get("outputTokens") or 0)
@@ -423,7 +425,13 @@ def compute_run_metrics(event, built, agg_duration_ms, agg_memory_mb, agg_usage,
         if not raw.get("skipped"):
             lambda_invocations += 1
             lambda_gb_seconds += (mem_mb / 1024.0) * (dur_ms / 1000.0)
-        step_latencies_ms[check_key] = dur_ms
+            sum_check_duration_ms += dur_ms
+        step_latencies_ms[check_key] = round(dur_ms, 2)
+
+    if started_ms and finished_ms >= started_ms:
+        total_pipeline_ms = max(agg_duration_ms, finished_ms - started_ms)
+    else:
+        total_pipeline_ms = round(sum_check_duration_ms + agg_duration_ms, 2)
 
     tokens["totalTokens"] = (
         tokens["inputTokens"]
@@ -440,7 +448,6 @@ def compute_run_metrics(event, built, agg_duration_ms, agg_memory_mb, agg_usage,
         + tokens["cacheWriteInputTokens"] * rates["cacheWrite"]
     )
 
-    # Approximate Step Functions Standard transitions for this execution
     sfn_transitions = 15
     sfn_cost = sfn_transitions * SFN_TRANSITION_RATE_USD
 
@@ -458,30 +465,35 @@ def compute_run_metrics(event, built, agg_duration_ms, agg_memory_mb, agg_usage,
 
     total_cost_usd = bedrock_cost + sfn_cost + lambda_cost + dynamodb_cost + s3_cost
 
-    services = [
+    service_breakdown = [
         {
             "service": "Amazon Bedrock",
-            "detail": f"{MODEL_ID} · {tokens['totalTokens']} tokens ({tokens['cacheReadInputTokens']} cached read)",
+            "modelOrDetail": MODEL_ID,
+            "usageSummary": f"{tokens['totalTokens']:,} tokens ({tokens['cacheReadInputTokens']:,} cached read)",
             "costUsd": round(bedrock_cost, 8),
         },
         {
             "service": "AWS Step Functions",
-            "detail": f"Standard Workflow · ~{sfn_transitions} transitions",
+            "modelOrDetail": "Standard Workflow",
+            "usageSummary": f"~{sfn_transitions} transitions",
             "costUsd": round(sfn_cost, 8),
         },
         {
             "service": "AWS Lambda",
-            "detail": f"{lambda_invocations} invocations · {round(lambda_gb_seconds, 5)} GB-s",
+            "modelOrDetail": f"{os.environ.get('AWS_REGION', 'ap-southeast-2')} functions",
+            "usageSummary": f"{lambda_invocations} invocations · {round(lambda_gb_seconds, 5)} GB-s",
             "costUsd": round(lambda_cost, 8),
         },
         {
             "service": "Amazon DynamoDB",
-            "detail": f"On-Demand · ~{wru_est} WRU, ~{rru_est} RRU",
+            "modelOrDetail": "On-Demand",
+            "usageSummary": f"~{wru_est} WRU, ~{rru_est} RRU",
             "costUsd": round(dynamodb_cost, 8),
         },
         {
             "service": "Amazon S3",
-            "detail": f"Standard · ~{max(1, doc_count)} PUT, ~{max(1, doc_count) * 2} GET",
+            "modelOrDetail": "Standard",
+            "usageSummary": f"~{max(1, doc_count)} PUT, ~{max(1, doc_count) * 2} GET",
             "costUsd": round(s3_cost, 8),
         },
     ]
@@ -492,7 +504,8 @@ def compute_run_metrics(event, built, agg_duration_ms, agg_memory_mb, agg_usage,
         "totalDurationMs": total_pipeline_ms,
         "stepLatenciesMs": step_latencies_ms,
         "tokens": tokens,
-        "services": services,
+        "serviceBreakdown": service_breakdown,
+        "services": service_breakdown,
         "totalCostUsd": round(total_cost_usd, 8),
         "pricingBasis": "AWS On-Demand pricing (ap-southeast-2)",
         "measuredAt": datetime.now(timezone.utc).isoformat(),
