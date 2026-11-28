@@ -40,7 +40,7 @@ export default function AppShell({
       </a>
 
       <header className="sticky top-0 z-30 backdrop-blur-xl border-b border-purple-800/10">
-        <div className="w-full max-w-[1920px] h-[74px] mx-auto px-9 flex items-center gap-6">
+        <div className="relative w-full max-w-[1920px] h-[74px] mx-auto px-9 flex items-center gap-6">
           {/* Brand */}
           <a
             className="flex items-center gap-2.5 py-1 text-white rounded-lg flex-shrink-0 hover:opacity-80 transition-opacity"
@@ -54,7 +54,7 @@ export default function AppShell({
           </a>
 
           {/* Navigation */}
-          <nav className="flex items-center justify-center gap-2.5 flex-1 min-w-0" aria-label="Main navigation">
+          <nav className="flex items-center justify-center gap-2.5 flex-1 min-w-0 lg:absolute lg:left-1/2 lg:w-max lg:-translate-x-1/2" aria-label="Main navigation">
             {nav.map((item) => (
               <a
                 key={item.id}
@@ -80,7 +80,7 @@ export default function AppShell({
             ))}
           </nav>
 
-          <div className="flex items-center gap-3 flex-shrink-0">
+          <div className="ml-auto flex items-center gap-3 flex-shrink-0">
             <div className="flex items-center gap-2 text-right">
               <div className="block flex-shrink-0">
                 <p className="whitespace-nowrap text-[10px] font-semibold text-white" title={account?.email}>
