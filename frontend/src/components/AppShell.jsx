@@ -43,10 +43,13 @@ export default function AppShell({
         <div className="w-full max-w-[1920px] h-[74px] mx-auto px-9 flex items-center gap-6">
           {/* Brand */}
           <a
-            className="flex items-center py-1 text-white rounded-lg flex-shrink-0 hover:opacity-80 transition-opacity"
+            className="flex items-center gap-2.5 py-1 text-white rounded-lg flex-shrink-0 hover:opacity-80 transition-opacity"
             href="#/"
             aria-label="ClaimGuard AI home"
           >
+            <span className="grid h-9 w-9 flex-shrink-0 place-items-center rounded-lg border border-white/15 bg-gradient-to-br from-purple-400 to-purple-700 shadow-[0_8px_20px_rgba(124,79,196,.24)]">
+              <Icon name="shield" size={20} className="text-white" />
+            </span>
             <span className="font-extrabold text-[17px] tracking-tight">ClaimGuard AI</span>
           </a>
 
@@ -79,8 +82,8 @@ export default function AppShell({
 
           <div className="flex items-center gap-3 flex-shrink-0">
             <div className="flex items-center gap-2 text-right">
-              <div className="block min-w-0 max-w-[140px]">
-                <p className="truncate text-[10px] font-semibold text-white" title={account?.email}>
+              <div className="block flex-shrink-0">
+                <p className="whitespace-nowrap text-[10px] font-semibold text-white" title={account?.email}>
                   {account?.email || "Signed in"}
                 </p>
                 <p className="text-[9px] font-semibold uppercase tracking-wide text-purple-300">
