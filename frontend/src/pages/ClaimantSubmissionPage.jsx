@@ -5,6 +5,7 @@ import Icon from "../components/Icon";
 import Breadcrumbs from "../components/Breadcrumbs";
 import { Card, EmptyState, KeyValueList, PageHeader } from "../components/ui";
 import { formatBytes, formatDate, formatDateTime, formatINR } from "../lib/format";
+import { getOriginalFileName, getStoredFileName, resolveClaimLocation } from "../lib/claimDisplay";
 
 export default function ClaimantSubmissionPage({ record, navigate }) {
   const [copied, setCopied] = useState(false);
@@ -39,6 +40,7 @@ export default function ClaimantSubmissionPage({ record, navigate }) {
   const { claim } = record;
   const documents = Array.isArray(record.documents) ? record.documents : [];
   const isProcessing = record.screeningStatus === "RUNNING";
+  const resolvedLocation = resolveClaimLocation(claim, record);
 
   async function copyId() {
     try {
@@ -60,9 +62,10 @@ export default function ClaimantSubmissionPage({ record, navigate }) {
     setLoadingDocKey(docKey);
     try {
       const data = await fetchDocumentViewUrl(record.id, docKey);
+      const originalName = getOriginalFileName(doc) || getOriginalFileName(data);
       setPreviewDoc({
         url: data.url,
-        name: doc.name || data.name,
+        name: originalName || doc.name || data.name || getStoredFileName(doc),
         contentType: doc.type || doc.contentType || data.contentType || "",
       });
     } catch (error) {
@@ -157,6 +160,7 @@ export default function ClaimantSubmissionPage({ record, navigate }) {
                 { label: "Policy Number", value: claim.policyNumber || "—" },
                 { label: "Claim Type", value: claim.claimType || "—" },
                 { label: "Incident Date", value: formatDate(claim.incidentDate) },
+                { label: "Location", value: resolvedLocation },
                 { label: "Claim Amount", value: formatINR(claim.claimAmountINR) },
                 { label: "Submitted On", value: formatDateTime(record.submittedAt) },
               ]}
@@ -182,25 +186,33 @@ export default function ClaimantSubmissionPage({ record, navigate }) {
             ) : (
               <ul className="space-y-3">
                 {documents.map((d, i) => {
-                  const docKey = d.s3Key || d.key;
+                  const docKey = d.s3Key || d.key || "";
+                  const originalName = getOriginalFileName(d);
+                  const storedFileName = getStoredFileName(d);
+                  const primaryTitle = originalName || `Stored file: ${storedFileName}`;
                   const docType = d.type || d.contentType || "";
                   const isPdf =
                     docType === "application/pdf" ||
-                    d.name?.toLowerCase().endsWith(".pdf");
+                    primaryTitle.toLowerCase().endsWith(".pdf");
                   return (
                     <li
-                      key={`${d.name}-${i}`}
+                      key={`${primaryTitle}-${i}`}
                       className="flex items-center gap-3 p-4 bg-purple-950/60 border border-purple-800/50 rounded-xl hover:bg-purple-900/60 hover:border-purple-700/50 transition-all group"
                     >
                       <div className="w-11 h-11 rounded-lg bg-gradient-to-br from-purple-700 to-purple-600 flex items-center justify-center flex-shrink-0">
                         <Icon name={isPdf ? "file" : "image"} size={20} className="text-white" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="font-semibold text-sm text-white truncate">
-                          {d.name}
+                        <div className="font-semibold text-sm text-white break-all">
+                          {primaryTitle}
                         </div>
-                        <div className="text-xs text-purple-400 flex items-center gap-2 mt-1">
-                          <span className="truncate">{docType || "Document"}</span>
+                        {!originalName && (
+                          <div className="text-[11px] text-amber-300 mt-0.5">
+                            Original upload name not recorded on this claim
+                          </div>
+                        )}
+                        <div className="text-xs text-purple-400 flex items-center gap-2 flex-wrap mt-1">
+                          <span>{docType || "Document"}</span>
                           {typeof d.size === "number" && (
                             <>
                               <span>•</span>
@@ -208,6 +220,11 @@ export default function ClaimantSubmissionPage({ record, navigate }) {
                             </>
                           )}
                         </div>
+                        {docKey && (
+                          <div className="text-[11px] text-purple-300 mt-1 break-all">
+                            S3 File: <code className="text-purple-200">{storedFileName}</code>
+                          </div>
+                        )}
                       </div>
                       {docKey && (
                         <button

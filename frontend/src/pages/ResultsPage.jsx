@@ -24,6 +24,7 @@ import {
   summarize,
 } from "../lib/screening";
 import { formatBytes, formatDate, formatDateTime, formatINR } from "../lib/format";
+import { getOriginalFileName, getStoredFileName, resolveClaimLocation } from "../lib/claimDisplay";
 
 const INDICATIVE_USD_TO_INR = 93.0;
 
@@ -164,36 +165,6 @@ function deriveFallbackRunMetrics(checksObj, existingMetrics) {
   };
 }
 
-function getOriginalFileName(doc) {
-  const explicit =
-    doc?.originalName ||
-    doc?.fileName ||
-    doc?.uploadName ||
-    doc?.clientName ||
-    null;
-  if (explicit) return explicit;
-
-  const s3Key = doc?.s3Key || doc?.key || "";
-  const s3Basename = s3Key ? s3Key.split("/").pop() : "";
-  if (doc?.name && doc.name !== s3Basename) {
-    return doc.name;
-  }
-  return null;
-}
-
-function resolveClaimLocation(claim, evidenceRaw) {
-  if (claim?.location && String(claim.location).trim()) {
-    return String(claim.location).trim();
-  }
-  const items = Array.isArray(evidenceRaw?.evidenceResults) ? evidenceRaw.evidenceResults : [];
-  for (const item of items) {
-    const text = `${item?.detectedContent || ""} ${item?.relevanceExplanation || ""}`;
-    const match = text.match(/\b([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*,\s*Karnataka)\b/);
-    if (match) return match[1];
-  }
-  return "—";
-}
-
 export default function ResultsPage({ record, onRetry, navigate }) {
   const [copied, setCopied] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
@@ -258,7 +229,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
   const riskScore = calculateRiskScore(screeningChecks);
   const { claim } = record;
   const policyHolderName = screeningChecks.policy?.raw?.policyHolderName || null;
-  const resolvedLocation = resolveClaimLocation(claim, screeningChecks.evidence?.raw);
+  const resolvedLocation = resolveClaimLocation(claim, record);
   const runMetrics = deriveFallbackRunMetrics(record.checks, record.runMetrics);
   const tokens = runMetrics?.tokens || {
     inputTokens: 0,
@@ -358,9 +329,10 @@ export default function ResultsPage({ record, onRetry, navigate }) {
     setLoadingDocKey(docKey);
     try {
       const data = await fetchDocumentViewUrl(record.id, docKey);
+      const originalName = getOriginalFileName(doc) || getOriginalFileName(data);
       setPreviewDoc({
         url: data.url,
-        name: getOriginalFileName(doc) || doc.name || data.name,
+        name: originalName || doc.name || data.name || getStoredFileName(doc),
         contentType: doc.type || doc.contentType || data.contentType || "",
       });
     } catch (error) {
@@ -902,7 +874,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                   {record.documents.map((d, i) => {
                     const docKey = d.s3Key || d.key || "";
                     const originalName = getOriginalFileName(d);
-                    const storedFileName = docKey ? docKey.split("/").pop() : d.name || "File";
+                    const storedFileName = getStoredFileName(d);
                     const primaryTitle = originalName || `Stored file: ${storedFileName}`;
                     const docType = d.type || d.contentType || "";
                     const isPdf =
@@ -946,13 +918,15 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                               </>
                             )}
                           </div>
-                          <div className="text-[11px] text-purple-300 mt-1 break-all">
-                            S3 File: <code className="text-purple-200">{storedFileName}</code>
-                          </div>
                           {docKey && (
-                            <div className="text-[11px] text-purple-400 mt-0.5 break-all">
-                              S3 Key: <code>{docKey}</code>
-                            </div>
+                            <>
+                              <div className="text-[11px] text-purple-300 mt-1 break-all">
+                                S3 File: <code className="text-purple-200">{storedFileName}</code>
+                              </div>
+                              <div className="text-[11px] text-purple-400 mt-0.5 break-all">
+                                S3 Key: <code>{docKey}</code>
+                              </div>
+                            </>
                           )}
                         </div>
                         {docKey && (

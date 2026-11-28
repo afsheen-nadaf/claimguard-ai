@@ -51,6 +51,7 @@ Thumbs.db
 image-forensics-test/
 things-to-fix-in-frontend/
 dont-commit/
+demo-cases/
 
 .claude/
 .pytest_cache/

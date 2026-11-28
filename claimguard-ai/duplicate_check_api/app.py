@@ -374,6 +374,7 @@ def lambda_handler(event, context):
             "policyNumber": policy_number,
             "claimType": str(body.get("claimType", "")).strip(),
             "incidentDate": incident_date,
+            "location": str(body.get("location", "")).strip()[:255],
             "claimAmountINR": claim_amount,
             "screeningStatus": "RUNNING",
             "duplicateStatus": duplicate_status,

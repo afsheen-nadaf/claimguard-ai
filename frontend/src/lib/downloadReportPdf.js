@@ -2,6 +2,7 @@ import html2pdf from "html2pdf.js";
 import { CHECKS } from "./checks";
 import { CHECK_ORDER } from "./screening";
 import { formatBytes, formatDate, formatDateTime, formatINR } from "./format";
+import { getOriginalFileName, getStoredFileName, resolveClaimLocation } from "./claimDisplay";
 
 function toReadableText(val, fallback = "—") {
   if (val == null) return fallback;
@@ -49,16 +50,6 @@ function escapeHtml(val, fallback = "—") {
     .replace(/"/g, "&quot;");
 }
 
-function getOriginalFileName(doc) {
-  return (
-    doc?.originalName ||
-    doc?.fileName ||
-    doc?.uploadName ||
-    doc?.clientName ||
-    null
-  );
-}
-
 function fmtDuration(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return "—";
   if (ms < 1000) return `${Math.round(ms)} ms`;
@@ -96,8 +87,8 @@ export async function downloadClaimReportPdf({ record, screeningChecks, summary,
   const consistencyRaw = screeningChecks.consistency?.raw || {};
 
   const policyHolderName = toReadableText(policyRaw.policyHolderName, "—");
+  const resolvedLocation = resolveClaimLocation(claim, record);
 
-  // Risk contributors
   const contributors = [];
   if (screeningChecks.policy?.result?.state === "review") contributors.push("Policy Issues (+40)");
   if (screeningChecks.duplicate?.result?.state === "review") contributors.push("Duplicate Found (+30)");
@@ -106,7 +97,6 @@ export async function downloadClaimReportPdf({ record, screeningChecks, summary,
   if (screeningChecks.evidence?.result?.state === "review") contributors.push("Evidence Mismatch (+30)");
   if (screeningChecks.consistency?.result?.state === "review") contributors.push("Inconsistencies (+20)");
 
-  // Section 3: Overview table across all 6 checks
   const overviewRows = CHECK_ORDER.map((key) => {
     const chk = screeningChecks[key] || {};
     const state = toReadableText(chk.result?.state || chk.status, "UNKNOWN").toUpperCase();
@@ -135,7 +125,6 @@ export async function downloadClaimReportPdf({ record, screeningChecks, summary,
     `;
   }).join("");
 
-  // 4.1 Policy Validation
   const policyFlags = Array.isArray(policyRaw.flags) ? policyRaw.flags : [];
   const policyChecks = policyRaw.checks || {};
   const policyState = toReadableText(
@@ -182,7 +171,6 @@ export async function downloadClaimReportPdf({ record, screeningChecks, summary,
     </div>
   `;
 
-  // 4.2 Duplicate-Claim Detection
   const dupMatches = Array.isArray(duplicateRaw.matches)
     ? duplicateRaw.matches
     : Array.isArray(screeningChecks.duplicate?.result?.matches)
@@ -242,7 +230,6 @@ export async function downloadClaimReportPdf({ record, screeningChecks, summary,
     </div>
   `;
 
-  // 4.3 Claim-Amount Outlier Detection
   const outlierState = toReadableText(
     outlierRaw.status || screeningChecks.outlier?.result?.state,
     "—"
@@ -276,7 +263,6 @@ export async function downloadClaimReportPdf({ record, screeningChecks, summary,
     </div>
   `;
 
-  // 4.4 Image Forensics Analysis
   const forensicImages = Array.isArray(forensicsRaw.images) ? forensicsRaw.images : [];
   const forensicsState = toReadableText(
     screeningChecks.forensics?.result?.state || forensicsRaw.analysisStatus,
@@ -341,7 +327,6 @@ export async function downloadClaimReportPdf({ record, screeningChecks, summary,
     </div>
   `;
 
-  // 4.5 Evidence Relevance Validation
   const evidenceItems = Array.isArray(evidenceRaw.evidenceResults) ? evidenceRaw.evidenceResults : [];
   const evidenceState = toReadableText(
     evidenceRaw.overallVerdict || screeningChecks.evidence?.result?.state,
@@ -380,7 +365,6 @@ export async function downloadClaimReportPdf({ record, screeningChecks, summary,
     </div>
   `;
 
-  // 4.6 Document & Image Consistency
   const consistencyState = toReadableText(
     screeningChecks.consistency?.result?.state || consistencyRaw.status,
     "—"
@@ -406,16 +390,14 @@ export async function downloadClaimReportPdf({ record, screeningChecks, summary,
     </div>
   `;
 
-  // Documents table
   const docRows = (record.documents || [])
     .map((d) => {
-      const docKey = d?.s3Key || d?.key || "";
       const originalName = getOriginalFileName(d);
-      const storedFile = docKey ? docKey.split("/").pop() : d?.name || "—";
+      const storedFile = getStoredFileName(d);
       return `
         <tr>
-          <td style="padding:7px 9px;border:1px solid #e5e7eb;color:#111827;font-weight:600;">${escapeHtml(originalName || "Not recorded (legacy record)")}</td>
-          <td style="padding:7px 9px;border:1px solid #e5e7eb;color:#374151;font-family:monospace;word-break:break-all;">${escapeHtml(storedFile)}</td>
+          <td style="padding:7px 9px;border:1px solid #e5e7eb;color:#111827;font-weight:600;">${escapeHtml(originalName || "Not recorded")}</td>
+          <td style="padding:7px 9px;border:1px solid #e5e7eb;color:#37415eb;font-family:monospace;word-break:break-all;">${escapeHtml(storedFile)}</td>
           <td style="padding:7px 9px;border:1px solid #e5e7eb;color:#374151;">${escapeHtml(d?.type || d?.contentType)}</td>
           <td style="padding:7px 9px;border:1px solid #e5e7eb;color:#374151;">${typeof d?.size === "number" ? escapeHtml(formatBytes(d.size)) : "—"}</td>
         </tr>
@@ -475,7 +457,7 @@ export async function downloadClaimReportPdf({ record, screeningChecks, summary,
         </tr>
         <tr>
           <td style="padding:7px 9px;border:1px solid #e5e7eb;background:#f9fafb;font-weight:600;">Location</td>
-          <td colspan="3" style="padding:7px 9px;border:1px solid #e5e7eb;">${escapeHtml(claim.location)}</td>
+          <td colspan="3" style="padding:7px 9px;border:1px solid #e5e7eb;">${escapeHtml(resolvedLocation)}</td>
         </tr>
         ${
           claim.incidentDescription

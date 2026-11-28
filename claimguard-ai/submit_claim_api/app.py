@@ -69,12 +69,19 @@ def lambda_handler(event, context):
         if not isinstance(key, str) or not key.startswith(prefix) or ".." in key:
             return response(400, {"error": "Each document must belong to this claim."})
         content_type = str(doc.get("contentType") or "application/octet-stream")
-        doc_name = str(doc.get("name") or key.split("/")[-1]).strip()[:255]
-        stored_documents.append({
+        s3_basename = key.split("/")[-1]
+        explicit_original = str(
+            (doc.get("originalName") or doc.get("fileName") or doc.get("name") or "")
+        ).strip()[:255]
+        doc_name = (explicit_original or s3_basename)[:255]
+        doc_entry = {
             "key": key,
             "contentType": content_type,
             "name": doc_name,
-        })
+        }
+        if explicit_original and explicit_original != s3_basename:
+            doc_entry["originalName"] = explicit_original
+        stored_documents.append(doc_entry)
         evidence.append({
             "key": key,
             "contentType": content_type,
@@ -83,6 +90,7 @@ def lambda_handler(event, context):
             image_keys.append(key)
     evidence = evidence[:3]
 
+    location = str(body.get("location") or "").strip()[:255]
     claim = {f: body[f] for f in REQUIRED}
     claimant_name = str(body.get("claimantName") or "").strip()[:120]
     description = str(body.get("description") or "")[:5000]
@@ -92,17 +100,20 @@ def lambda_handler(event, context):
         "claimId": claim_id,
         "userId": identity["userId"],
         "pipelineStartedAtMs": pipeline_started_at_ms,
+        "location": location,
         "documents": stored_documents,
         "skip": {"forensics": not image_keys, "evidence": not evidence},
         "events": {
             "duplicate": lambda_event(identity, {
                 "claimId": claim_id,
                 **claim,
+                "location": location,
                 "claimantName": claimant_name,
                 "imageKeys": image_keys[:3],
             }),
             "policy": lambda_event(identity, {
                 **claim,
+                "location": location,
                 "claimantName": claimant_name,
             }),
             "outlier": lambda_event(identity, {

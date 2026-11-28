@@ -33,6 +33,7 @@ CLAIM_FIELDS = {
     "policyNumber",
     "claimType",
     "incidentDate",
+    "location",
     "claimAmountINR",
     "createdAt",
     "duplicateStatus",
@@ -41,6 +42,7 @@ CLAIM_FIELDS = {
     "screeningStatus",
     "screeningUpdatedAt",
     "aiAssessment",
+    "runMetrics",
     "documents",
     "duplicateMatches",
     "duplicateMatchCount",
@@ -87,10 +89,34 @@ def _plain(value):
     return value
 
 
+def _normalize_doc_entry(doc):
+    plain_doc = _plain(doc)
+    key = plain_doc.get("s3Key") or plain_doc.get("key") or ""
+    basename = key.split("/")[-1] if key else ""
+    explicit_original = (
+        plain_doc.get("originalName")
+        or plain_doc.get("fileName")
+        or plain_doc.get("uploadName")
+        or plain_doc.get("clientName")
+    )
+    if isinstance(explicit_original, str) and explicit_original.strip():
+        clean_original = explicit_original.strip()
+        plain_doc["originalName"] = clean_original
+        if not plain_doc.get("name"):
+            plain_doc["name"] = clean_original
+    elif isinstance(plain_doc.get("name"), str) and plain_doc["name"].strip():
+        clean_name = plain_doc["name"].strip()
+        if clean_name != basename:
+            plain_doc["originalName"] = clean_name
+    elif basename:
+        plain_doc["name"] = basename
+    return plain_doc
+
+
 def _extract_documents(item):
     raw_docs = item.get("documents")
     if isinstance(raw_docs, list) and len(raw_docs) > 0:
-        return _plain(raw_docs)
+        return [_normalize_doc_entry(d) for d in raw_docs if isinstance(d, dict)]
 
     # Backfill from saved screeningResults for claims submitted before documents were persisted
     recovered = {}
@@ -100,22 +126,32 @@ def _extract_documents(item):
     for ev in ev_raw.get("evidenceResults") or []:
         key = ev.get("key") or ev.get("s3Key")
         if key:
-            recovered[key] = {
+            basename = key.split("/")[-1]
+            explicit_name = ev.get("filename") or ev.get("originalName")
+            entry = {
                 "key": key,
-                "name": ev.get("filename") or key.split("/")[-1],
+                "name": explicit_name or basename,
                 "contentType": ev.get("contentType")
                 or ("application/pdf" if key.lower().endswith(".pdf") else "image/png"),
             }
+            if explicit_name and explicit_name != basename:
+                entry["originalName"] = explicit_name
+            recovered[key] = entry
 
     fo_raw = (sr.get("forensics") or {}).get("check", {}).get("raw") or {}
     for img in fo_raw.get("images") or []:
         key = img.get("s3Key") or img.get("key")
         if key and key not in recovered:
-            recovered[key] = {
+            basename = key.split("/")[-1]
+            explicit_name = img.get("filename") or img.get("originalName")
+            entry = {
                 "key": key,
-                "name": img.get("filename") or key.split("/")[-1],
+                "name": explicit_name or basename,
                 "contentType": "image/png" if key.lower().endswith(".png") else "image/jpeg",
             }
+            if explicit_name and explicit_name != basename:
+                entry["originalName"] = explicit_name
+            recovered[key] = entry
 
     return list(recovered.values())
 
@@ -183,10 +219,15 @@ def _handle_document_url(query, identity, adjuster):
         Params=params,
         ExpiresIn=PREVIEW_EXPIRY_SECONDS,
     )
+    basename = object_key.split("/")[-1]
+    original_name = matched_doc.get("originalName") or (
+        matched_doc.get("name") if matched_doc.get("name") != basename else None
+    )
     return response(200, {
         "url": url,
         "key": object_key,
-        "name": matched_doc.get("name") or object_key.split("/")[-1],
+        "name": original_name or matched_doc.get("name") or basename,
+        "originalName": original_name,
         "contentType": content_type,
         "expiresIn": PREVIEW_EXPIRY_SECONDS,
     })

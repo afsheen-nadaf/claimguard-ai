@@ -8,6 +8,7 @@ import {
 } from "../api/claims";
 import { CHECKS } from "../lib/checks";
 import { CHECK_ORDER } from "../lib/screening";
+import { getOriginalFileName, getStoredFileName } from "../lib/claimDisplay";
 
 const STORAGE_KEY = "claimguard_screenings";
 const PAGE_SIZE = 50;
@@ -41,6 +42,21 @@ function saveToStorage(userId, records) {
   }
 }
 
+function normalizeDocumentRecord(doc, fallbackDoc = null) {
+  const merged = { ...(fallbackDoc || {}), ...(doc || {}) };
+  const s3Key = merged.s3Key || merged.key || "";
+  const storedName = getStoredFileName({ ...merged, s3Key });
+  const originalName = getOriginalFileName({ ...merged, s3Key });
+  return {
+    ...merged,
+    s3Key,
+    type: merged.type || merged.contentType || "",
+    originalName: originalName || null,
+    name: originalName || merged.name || storedName,
+    extractedData: merged.extractedData ?? fallbackDoc?.extractedData ?? null,
+  };
+}
+
 function mapCloudClaim(claim, role) {
   const savedResults = claim.screeningResults || {};
   const pipelineComplete = claim.screeningStatus === "COMPLETE";
@@ -71,7 +87,6 @@ function mapCloudClaim(claim, role) {
               error: null,
             };
 
-      // The pipeline saves `raw` only, so interpret it here.
       if (check.status === "done" && check.raw && !check.result) {
         try {
           check = { ...check, result: CHECKS[key].interpret(check.raw) };
@@ -113,15 +128,11 @@ function mapCloudClaim(claim, role) {
       policyNumber: claim.policyNumber || "",
       claimType: claim.claimType || "General",
       incidentDate: claim.incidentDate || "",
+      location: claim.location || "",
       claimAmountINR: claim.claimAmountINR,
     },
     documents: Array.isArray(claim.documents)
-      ? claim.documents.map((doc) => ({
-          ...doc,
-          s3Key: doc.s3Key || doc.key || "",
-          type: doc.type || doc.contentType || "",
-          name: doc.name || (doc.key ? doc.key.split("/").pop() : "Document"),
-        }))
+      ? claim.documents.map((doc) => normalizeDocumentRecord(doc))
       : [],
     checks,
     cloudRecord: true,
@@ -135,7 +146,6 @@ function mergeChecks(existingChecks = {}, incomingChecks = {}) {
     const incoming = incomingChecks[key];
     if (!incoming) continue;
 
-    // Never let an "unavailable" placeholder overwrite an active or finished local check.
     if (
       incoming.status === "unavailable" &&
       existing &&
@@ -144,7 +154,6 @@ function mergeChecks(existingChecks = {}, incomingChecks = {}) {
       continue;
     }
 
-    // Preserve interactive document & image consistency results over background placeholders.
     if (
       key === "consistency" &&
       existing?.status === "done" &&
@@ -168,13 +177,7 @@ function mergeDocuments(existingDocs = [], incomingDocs = []) {
   return incomingDocs.map((doc) => {
     const key = doc.s3Key || doc.key || doc.name;
     const prev = key ? existingByKey.get(key) : null;
-    return {
-      ...prev,
-      ...doc,
-      s3Key: doc.s3Key || doc.key || prev?.s3Key || "",
-      type: doc.type || doc.contentType || prev?.type || "",
-      extractedData: doc.extractedData ?? prev?.extractedData ?? null,
-    };
+    return normalizeDocumentRecord(doc, prev);
   });
 }
 
@@ -198,6 +201,7 @@ function mergeRecords(current, incoming) {
           ...existing.claim,
           ...record.claim,
           claimantName: record.claim?.claimantName || existing.claim?.claimantName || "",
+          location: record.claim?.location || existing.claim?.location || "",
         },
         documents: mergeDocuments(existing.documents, record.documents),
         checks: mergeChecks(existing.checks, record.checks),
@@ -314,8 +318,6 @@ export function useScreenings(userId, role) {
     [role, setRecords]
   );
 
-  // Auto-poll recent actively running cloud claims so adjuster/claimant views
-  // update automatically once the Step Functions pipeline writes results to DynamoDB.
   const hasRunningClaims = records.some(
     (r) =>
       r.cloudRecord &&
@@ -428,8 +430,6 @@ export function useScreenings(userId, role) {
     [patchCheck, role]
   );
 
-  // Backend pipeline: submit once, poll until Step Functions finishes, then
-  // pull the system-written results back from DynamoDB.
   const runPipeline = useCallback(
     async (claimId, claim, documents) => {
       const token = `${claimId}:pipeline`;

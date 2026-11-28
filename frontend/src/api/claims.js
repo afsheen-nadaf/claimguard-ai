@@ -28,15 +28,27 @@ export function submitClaim(claimId, claim, documents = []) {
     policyNumber: claim.policyNumber,
     claimType: claim.claimType,
     incidentDate: claim.incidentDate,
+    location: claim.location || "",
     claimAmountINR: claim.claimAmountINR,
     description: claim.description || claim.incidentDescription || "",
     documents: documents
-      .filter((doc) => doc.s3Key)
-      .map((doc) => ({
-        key: doc.s3Key,
-        contentType: doc.type || doc.contentType || "",
-        name: doc.name || "",
-      })),
+      .filter((doc) => doc.s3Key || doc.key)
+      .map((doc) => {
+        const key = doc.s3Key || doc.key;
+        const s3Basename = key.split("/").pop();
+        const explicitOriginal =
+          doc.originalName ||
+          doc.fileName ||
+          (doc.name && doc.name !== s3Basename ? doc.name : "");
+        return {
+          key,
+          contentType: doc.type || doc.contentType || "",
+          name: explicitOriginal || doc.name || s3Basename,
+          ...(explicitOriginal && explicitOriginal !== s3Basename
+            ? { originalName: explicitOriginal }
+            : {}),
+        };
+      }),
   });
 }
 
@@ -68,10 +80,6 @@ export function resolveContentType(file) {
   return file.type || UPLOAD_RULES.extensionToType[extension] || null;
 }
 
-// Request a presigned URL, upload directly to S3,
-// and return the S3 object key. When claimId is supplied the object is
-// stored under incoming/{claimId}/, which the evidence-relevance
-// endpoint requires for path-prefix validation.
 export async function uploadDocument(file, onProgress, claimId) {
   const contentType = resolveContentType(file);
 
@@ -114,6 +122,7 @@ export async function uploadDocument(file, onProgress, claimId) {
   return {
     key: presign.key,
     filename: file.name,
+    originalName: file.name,
     contentType,
     fileSize: file.size,
   };
@@ -125,6 +134,7 @@ export function validatePolicy(claim) {
     policyNumber: claim.policyNumber,
     claimType: claim.claimType,
     incidentDate: claim.incidentDate,
+    location: claim.location || "",
     claimAmountINR: claim.claimAmountINR,
   });
 }
@@ -144,6 +154,7 @@ export function checkDuplicate(claimId, claim, documents = []) {
     policyNumber: claim.policyNumber,
     claimType: claim.claimType,
     incidentDate: claim.incidentDate,
+    location: claim.location || "",
     claimAmountINR: claim.claimAmountINR,
     imageKeys,
   });
@@ -156,9 +167,6 @@ export function checkOutlier(claim) {
   });
 }
 
-// Analyze uploaded claim images using the AWS Lambda image-forensics service.
-// Extracts S3 keys, filters out PDFs, bounds to maximum 3 images, and avoids calling
-// the endpoint if no images are present.
 export function analyzeClaimImages(claimId, documents = []) {
   const imageKeys = documents
     .filter((document) => {
@@ -194,10 +202,6 @@ export function analyzeClaimImages(claimId, documents = []) {
   });
 }
 
-// Send an uploaded document's S3 key to the Bedrock extraction Lambda.
-// Returns structured fields extracted from the document (policy number,
-// claim type, dates, amounts, etc.) plus missing/uncertain field lists.
-// The backend treats document contents as untrusted data, never instructions.
 export function extractDocument(key, contentType) {
   return postJson(ENDPOINTS.extractDocument, {
     key,
@@ -205,11 +209,6 @@ export function extractDocument(key, contentType) {
   });
 }
 
-// Submit uploaded evidence (images + PDFs) to the Bedrock evidence-relevance
-// Lambda. The backend assesses whether each item visually/contextually
-// supports the reported claim type and incident narrative.
-// Evidence keys MUST live under incoming/{claimId}/ for the backend's
-// path-prefix validation, so uploadDocument must be called with claimId.
 export function validateEvidence(claimId, claim, documents = []) {
   const evidence = documents
     .filter((doc) => doc.s3Key)
