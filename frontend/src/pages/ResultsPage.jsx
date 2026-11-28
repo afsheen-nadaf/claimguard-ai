@@ -254,8 +254,28 @@ export default function ResultsPage({ record, onRetry, navigate }) {
       <style>{`
         @media print {
           .no-print, nav, aside { display: none !important; }
-          body { background: #fff !important; color: #000 !important; }
-          section, .rounded-2xl { break-inside: avoid; box-shadow: none !important; }
+          * {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+            text-shadow: none !important;
+            backdrop-filter: none !important;
+            opacity: 1 !important;
+          }
+          body,
+          section,
+          section > div,
+          .rounded-2xl {
+            background: #ffffff !important;
+            color: #111827 !important;
+            border-color: #d1d5db !important;
+            box-shadow: none !important;
+          }
+          section, .rounded-2xl {
+            break-inside: avoid;
+          }
+          p, span, li, td, th, dt, dd, h1, h2, h3, h4 {
+            color: #111827 !important;
+          }
         }
       `}</style>
       <ScrollProgress />
