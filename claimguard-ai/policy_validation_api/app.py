@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 from datetime import date
 from decimal import Decimal
 
@@ -39,6 +40,16 @@ def normalize_name(value):
 
 
 def lambda_handler(event, context):
+    started_at = time.monotonic()
+
+    def ok_200(payload):
+        return response(200, {
+            **payload,
+            "_telemetry": {
+                "durationMs": round((time.monotonic() - started_at) * 1000, 1),
+            },
+        })
+
     if event.get("httpMethod") == "OPTIONS":
         return response(200, {"message": "CORS preflight successful"})
 
@@ -73,14 +84,13 @@ def lambda_handler(event, context):
                 "error": "claimAmountINR cannot be negative"
             })
 
-        # Retrieve the existing policy. This does not create a claim.
         result = policies_table.get_item(
             Key={"policyNumber": policy_number}
         )
         policy = result.get("Item")
 
         if not policy:
-            return response(200, {
+            return ok_200({
                 "policyNumber": policy_number,
                 "validationStatus": "REVIEW",
                 "flags": [{
@@ -109,7 +119,6 @@ def lambda_handler(event, context):
             "coverageLimit": "NOT_CHECKED",
         }
 
-        # 1. Policy status
         status = str(policy.get("policyStatus", "")).upper()
         if status == "ACTIVE":
             checks["policyStatus"] = "PASS"
@@ -120,7 +129,6 @@ def lambda_handler(event, context):
                 "message": f"Recorded policy status is '{status or 'UNKNOWN'}'."
             })
 
-        # 2. Policyholder name match
         if not recorded_holder or not submitted_name:
             checks["policyHolderName"] = "UNVERIFIABLE"
         elif normalize_name(recorded_holder) == normalize_name(submitted_name):
@@ -135,7 +143,6 @@ def lambda_handler(event, context):
                 ),
             })
 
-        # 3. Coverage dates
         try:
             start = parse_date(str(policy["coverageStart"]))
             end = parse_date(str(policy["coverageEnd"]))
@@ -155,7 +162,6 @@ def lambda_handler(event, context):
                 "message": "Coverage dates are missing or invalid."
             })
 
-        # 4. Claim type
         recorded_type = str(policy.get("claimType", "")).strip().casefold()
         submitted_type = claim_type.casefold()
 
@@ -168,7 +174,6 @@ def lambda_handler(event, context):
                 "message": "The submitted claim type does not match the recorded policy type."
             })
 
-        # 5. Recorded coverage limit
         try:
             limit = Decimal(str(policy["coverageLimitINR"]))
             if claim_amount <= limit:
@@ -188,7 +193,7 @@ def lambda_handler(event, context):
 
         needs_review = bool(flags)
 
-        return response(200, {
+        return ok_200({
             "policyNumber": policy_number,
             "policyHolderName": recorded_holder or None,
             "submittedClaimantName": submitted_name or None,

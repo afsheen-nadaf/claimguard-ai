@@ -2,6 +2,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
 
 import boto3
@@ -9,7 +10,6 @@ from botocore.exceptions import ClientError
 from jwt.exceptions import InvalidTokenError, PyJWKClientConnectionError, PyJWKClientError
 from cognito_token import TokenConfigurationError, verify_id_token
 
-# Smaug is now loaded locally (no external gradio_client / HuggingFace Space).
 from smaug_local import analyze_image as smaug_analyze
 
 from metadata_analyzer import extract_metadata
@@ -65,8 +65,6 @@ def response(status_code, body, is_function_url=True):
     headers = {
         "Content-Type": "application/json",
     }
-    # Function URL CORS config in template.yaml automatically injects
-    # Access-Control-Allow-* headers. Only add them manually for API Gateway REST.
     if not is_function_url:
         headers["Access-Control-Allow-Methods"] = "OPTIONS,POST"
         headers["Access-Control-Allow-Headers"] = "Content-Type,Authorization"
@@ -188,7 +186,6 @@ def analyze_s3_image(key, context=None):
 
         results = {}
 
-        # 1. METADATA ANALYSIS
         try:
             results["metadata"] = {
                 "status": "COMPLETED",
@@ -200,7 +197,6 @@ def analyze_s3_image(key, context=None):
                 "error": str(exc)[:500]
             }
 
-        # 2. COMPRESSION ANALYSIS
         try:
             results["compression"] = {
                 "status": "COMPLETED",
@@ -212,7 +208,6 @@ def analyze_s3_image(key, context=None):
                 "error": str(exc)[:500]
             }
 
-        # 3. IMAGE QUALITY ANALYSIS
         try:
             results["imageQuality"] = {
                 "status": "COMPLETED",
@@ -224,7 +219,6 @@ def analyze_s3_image(key, context=None):
                 "error": str(exc)[:500]
             }
 
-        # 4. SMAUG AI-GENERATION DETECTION (LOCAL)
         remaining_ms = None
         if context is not None and hasattr(context, "get_remaining_time_in_millis"):
             try:
@@ -255,7 +249,6 @@ def analyze_s3_image(key, context=None):
                     "error": str(exc)[:500]
                 }
 
-        # 5. ANALYST REVIEW RECOMMENDATION
         review = generate_review(results)
 
         return {
@@ -289,6 +282,7 @@ def trusted_identity(event):
 # --------------------------------------------------
 
 def lambda_handler(event, context):
+    started_at = time.monotonic()
     request_context = event.get("requestContext") or {}
     is_function_url = "http" in request_context
     method = event.get("httpMethod") or (request_context.get("http") or {}).get("method")
@@ -370,6 +364,9 @@ def lambda_handler(event, context):
                 "analysesCompleted": completed,
                 "analysesWithErrors": errors,
                 "images": image_results,
+                "_telemetry": {
+                    "durationMs": round((time.monotonic() - started_at) * 1000, 1),
+                },
                 "disclaimer": (
                     "Metadata, compression, image-quality "
                     "and AI-generation observations are "

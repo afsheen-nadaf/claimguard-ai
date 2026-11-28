@@ -1,7 +1,7 @@
-
 import json
 import os
 import statistics
+import time
 from decimal import Decimal, InvalidOperation
 
 import boto3
@@ -75,6 +75,16 @@ def quartile(sorted_values, fraction):
 
 
 def lambda_handler(event, context):
+    started_at = time.monotonic()
+
+    def ok_200(payload):
+        return response(200, {
+            **payload,
+            "_telemetry": {
+                "durationMs": round((time.monotonic() - started_at) * 1000, 1),
+            },
+        })
+
     try:
         body = event.get("body") or "{}"
         if isinstance(body, str):
@@ -109,7 +119,7 @@ def lambda_handler(event, context):
         amounts = get_reference_amounts(claim_type)
 
         if len(amounts) < MINIMUM_SAMPLE_SIZE:
-            return response(200, {
+            return ok_200({
                 "status": "INSUFFICIENT_DATA",
                 "claimType": claim_type,
                 "sampleSize": len(amounts),
@@ -149,7 +159,7 @@ def lambda_handler(event, context):
                 or claim_amount > upper_bound
             )
 
-        return response(200, {
+        return ok_200({
             "status": "REVIEW" if is_outlier else "NOT_OUTLIER",
             "claimType": claim_type,
             "claimAmountINR": claim_amount,

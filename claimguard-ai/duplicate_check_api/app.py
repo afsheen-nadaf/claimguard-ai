@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import time
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
@@ -195,7 +196,6 @@ def process_claim_images(claim_id, image_keys):
         new_hash = imagehash.hex_to_hash(new_image["pHash"])
 
         for old_image in historical_hashes:
-            # Never compare images belonging to the same claim.
             if old_image.get("claimId") == claim_id:
                 continue
 
@@ -205,7 +205,6 @@ def process_claim_images(claim_id, image_keys):
                 continue
 
             try:
-                # Cast numpy.int64 from imagehash subtraction to native Python int
                 distance = int(new_hash - imagehash.hex_to_hash(old_phash))
             except (ValueError, TypeError):
                 continue
@@ -221,8 +220,6 @@ def process_claim_images(claim_id, image_keys):
                     "source": "IMAGE_HASH",
                 })
 
-    # Put only after all images have been downloaded and hashed successfully.
-    # Repeated requests use the same imageId and therefore update the same item.
     for item in incoming:
         image_hashes_table.put_item(Item={
             **item,
@@ -233,6 +230,16 @@ def process_claim_images(claim_id, image_keys):
 
 
 def lambda_handler(event, context):
+    started_at = time.monotonic()
+
+    def ok_200(payload):
+        return response(200, {
+            **payload,
+            "_telemetry": {
+                "durationMs": round((time.monotonic() - started_at) * 1000, 1),
+            },
+        })
+
     if event.get("httpMethod") == "OPTIONS":
         return response(200, {"message": "CORS preflight successful"})
 
@@ -283,7 +290,6 @@ def lambda_handler(event, context):
                 "error": "claimAmountINR must be a valid non-negative number"
             })
 
-        # Check existing operational ID before processing images.
         existing_operational = operational_table.get_item(
             Key={"claimId": claim_id}
         ).get("Item")
@@ -300,9 +306,8 @@ def lambda_handler(event, context):
             )
 
             if same_details:
-                # Reprocess safely: deterministic image IDs prevent extra records.
                 image_matches = process_claim_images(claim_id, image_keys)
-                return response(200, {
+                return ok_200({
                     "duplicateStatus": "ALREADY_REGISTERED",
                     "matchType": existing_operational.get("matchType"),
                     "message": "This claim ID is already registered. No second claim record was created.",
@@ -317,7 +322,7 @@ def lambda_handler(event, context):
                     "note": "Image matches are review signals, not proof of fraud.",
                 })
 
-            return response(200, {
+            return ok_200({
                 "duplicateStatus": "REVIEW",
                 "matchType": "OPERATIONAL_CLAIM_ID_CONFLICT",
                 "message": "This claim ID is already registered with different details.",
@@ -325,7 +330,6 @@ def lambda_handler(event, context):
                 "note": "Verify the submission; the existing record was not overwritten.",
             })
 
-        # Check whether the incoming ID already exists in reference data.
         reference_id_match = reference_table.get_item(
             Key={"claimId": claim_id},
             ProjectionExpression="claimId, policyNumber, incidentDate, claimAmountINR",
@@ -356,7 +360,6 @@ def lambda_handler(event, context):
                 duplicate_status = "NO_MATCH"
                 match_type = None
 
-        # Compare images with other claims and persist their hashes.
         image_matches = process_claim_images(claim_id, image_keys)
 
         if image_matches:
@@ -364,7 +367,6 @@ def lambda_handler(event, context):
             if not match_type:
                 match_type = "IMAGE_SIMILARITY_MATCH"
 
-        # Register the submission, including review-worthy claims.
         record = {
             "claimId": claim_id,
             "userId": identity["userId"],
@@ -398,7 +400,7 @@ def lambda_handler(event, context):
                 })
             raise
 
-        return response(200, {
+        return ok_200({
             "duplicateStatus": duplicate_status,
             "matchType": match_type,
             "message": (
