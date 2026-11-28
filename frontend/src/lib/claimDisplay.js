@@ -86,7 +86,10 @@ export function getOriginalFileName(doc) {
 function cleanLocationMatch(rawMatch) {
   if (typeof rawMatch !== "string") return "";
   return rawMatch
-    .replace(/\b(?:for\s+(?:a|an|the)|during|in\s+which|where|with|that|and\s+(?:a|an|the)\s+(?:rear|front|side|vehicle|car|bike|auto|collision|accident))\b.*$/i, "")
+    .replace(
+      /\b(?:for\s+(?:a|an|the)|during|in\s+which|where|with|that|it\s+includes|the\s+total|and\s+(?:a|an|the)\s+(?:rear|front|side|vehicle|car|bike|auto|collision|accident))\b.*$/i,
+      ""
+    )
     .replace(/\s+/g, " ")
     .trim()
     .replace(/[.,;]+$/, "");
@@ -96,12 +99,14 @@ function extractLocationFromText(text) {
   if (typeof text !== "string" || !text.trim()) return "";
 
   const patterns = [
-    // Full comma-separated address/location after at/near/on/along/in
+    // Full location including landmark/street/junction/signal + any comma-separated city/state/country segments
+    /\b(?:at|near|on|along|in)\s+([A-Z][A-Za-z0-9\s.'-]*(?:Junction|Signal|Road|Street|Marg|Circle|Layout|Nagar|Cross|Highway|Flyover|Bridge|Square|Area|Sector|Phase\s*\d+)(?:\s*,\s*[A-Za-z0-9\s.'-]+)*)(?=\s*(?:\.\s+[A-Z]|\.$|$))/,
+    // Fallback without requiring sentence boundary after commas
     /\b(?:at|near|on|along|in)\s+([A-Z][A-Za-z0-9\s.'-]*(?:Junction|Signal|Road|Street|Marg|Circle|Layout|Nagar|Cross|Highway|Flyover|Bridge|Square|Area|Sector|Phase\s*\d+)(?:\s*,\s*[A-Za-z0-9\s.'-]+){0,5})/,
     // City + optional state/country tail
-    /\b([A-Z][A-Za-z0-9\s.'-]{1,40}?(?:\s*,\s*(?:Bengaluru|Bangalore|Mumbai|Delhi|New Delhi|Chennai|Hyderabad|Pune|Kolkata|Ahmedabad|Jaipur|Surat|Gurugram|Gurgaon|Noida|Kochi|Chandigarh|Indore|Bhopal|Nagpur|Coimbatore|Lucknow|Visakhapatnam|Vadodara))(?:\s*,\s*[A-Za-z\s'-]{2,30}){0,2})/i,
+    /\b([A-Z][A-Za-z0-9\s.'-]{1,40}?(?:\s*,\s*(?:Bengaluru|Bangalore|Mumbai|Delhi|New Delhi|Chennai|Hyderabad|Pune|Kolkata|Ahmedabad|Jaipur|Surat|Gurugram|Gurgaon|Noida|Kochi|Chandigarh|Indore|Bhopal|Nagpur|Coimbatore|Lucknow|Visakhapatnam|Vadodara))(?:\s*,\s*[A-Za-z\s'-]{2,30}){0,2})/,
     // Standalone city fallback
-    /\b(Bengaluru|Bangalore|Mumbai|Delhi|New Delhi|Chennai|Hyderabad|Pune|Kolkata|Ahmedabad|Jaipur|Surat|Gurugram|Gurgaon|Noida|Kochi|Chandigarh|Indore|Bhopal|Nagpur|Coimbatore|Lucknow|Visakhapatnam|Vadodara)\b/i,
+    /\b(Bengaluru|Bangalore|Mumbai|Delhi|New Delhi|Chennai|Hyderabad|Pune|Kolkata|Ahmedabad|Jaipur|Surat|Gurugram|Gurgaon|Noida|Kochi|Chandigarh|Indore|Bhopal|Nagpur|Coimbatore|Lucknow|Visakhapatnam|Vadodara)\b/,
   ];
 
   for (const pattern of patterns) {
