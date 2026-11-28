@@ -1,55 +1,146 @@
-export function getOriginalFileName(doc) {
-  if (!doc || typeof doc !== "object") return null;
+const GENERIC_PLACEHOLDER_BASENAMES = new Set([
+  "document.pdf",
+  "file.pdf",
+  "upload.pdf",
+  "image.jpg",
+  "image.jpeg",
+  "image.png",
+  "photo.jpg",
+  "photo.jpeg",
+  "photo.png",
+]);
 
-  const explicit =
-    doc.originalName ||
-    doc.fileName ||
-    doc.uploadName ||
-    doc.clientName ||
-    null;
-  if (typeof explicit === "string" && explicit.trim()) {
-    return explicit.trim();
+const LOCATION_OBJECT_KEYS = [
+  "label",
+  "name",
+  "formattedAddress",
+  "formatted_address",
+  "address",
+  "description",
+  "location",
+  "incidentLocation",
+  "city",
+];
+
+function extractLocationString(value, seen = new Set()) {
+  if (value == null) return "";
+
+  if (typeof value === "string") {
+    return value.trim();
   }
 
-  const s3Key = doc.s3Key || doc.key || "";
-  const s3Basename = s3Key ? s3Key.split("/").pop() : "";
-  if (typeof doc.name === "string" && doc.name.trim() && doc.name.trim() !== s3Basename) {
-    return doc.name.trim();
-  }
+  if (typeof value === "object") {
+    if (seen.has(value)) return "";
+    seen.add(value);
 
-  return null;
-}
+    for (const key of LOCATION_OBJECT_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(value, key)) {
+        const found = extractLocationString(value[key], seen);
+        if (found) return found;
+      }
+    }
 
-export function getStoredFileName(doc) {
-  const s3Key = doc?.s3Key || doc?.key || "";
-  if (s3Key) return s3Key.split("/").pop();
-  return doc?.name || "File";
-}
-
-export function resolveClaimLocation(claim, recordOrEvidence) {
-  if (claim?.location && String(claim.location).trim()) {
-    return String(claim.location).trim();
-  }
-
-  const docs = Array.isArray(recordOrEvidence?.documents) ? recordOrEvidence.documents : [];
-  for (const doc of docs) {
-    const loc = doc?.extractedData?.incidentLocation;
-    if (typeof loc === "string" && loc.trim()) {
-      return loc.trim();
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = extractLocationString(item, seen);
+        if (found) return found;
+      }
     }
   }
 
-  const evidenceRaw =
-    recordOrEvidence?.evidenceResults
-      ? recordOrEvidence
-      : recordOrEvidence?.checks?.evidence?.raw || null;
-  const items = Array.isArray(evidenceRaw?.evidenceResults)
-    ? evidenceRaw.evidenceResults
-    : [];
-  for (const item of items) {
-    const text = `${item?.detectedContent || ""} ${item?.relevanceExplanation || ""}`;
-    const match = text.match(/\b([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*,\s*Karnataka)\b/);
-    if (match) return match[1];
+  return "";
+}
+
+export function getStoredFileName(doc) {
+  if (!doc || typeof doc !== "object") return "Uploaded file";
+  const key = doc.s3Key || doc.key || "";
+  if (key) {
+    const parts = key.split("/");
+    const last = parts[parts.length - 1];
+    if (last) return last;
+  }
+  return doc.name || doc.fileName || "Uploaded file";
+}
+
+export function getOriginalFileName(doc) {
+  if (!doc || typeof doc !== "object") return null;
+  const storedName = getStoredFileName(doc);
+  const candidates = [
+    doc.originalName,
+    doc.fileName,
+    doc.uploadName,
+    doc.clientName,
+    doc.name,
+  ];
+  for (const cand of candidates) {
+    if (typeof cand !== "string") continue;
+    const trimmed = cand.trim();
+    if (!trimmed) continue;
+    if (trimmed === storedName) continue;
+    if (GENERIC_PLACEHOLDER_BASENAMES.has(trimmed.toLowerCase())) continue;
+    return trimmed;
+  }
+  return null;
+}
+
+function extractLocationFromText(text) {
+  if (typeof text !== "string" || !text.trim()) return "";
+
+  const patterns = [
+    /\b(?:at|near|on|along)\s+([A-Z][A-Za-z0-9\s.'-]{2,45}?(?:Junction|Signal|Road|Street|Marg|Circle|Layout|Nagar|Cross|Highway|Flyover|Bridge|Square|Area|Sector|Phase\s*\d+)(?:\s*,\s*[A-Z][A-Za-z\s'-]{2,30})?)/,
+    /\b(?:in|at)\s+([A-Z][A-Za-z0-9\s.'-]{2,35}?,\s*(?:Bengaluru|Bangalore|Mumbai|Delhi|New Delhi|Chennai|Hyderabad|Pune|Kolkata|Ahmedabad|Jaipur|Surat|Gurugram|Gurgaon|Noida|Kochi|Chandigarh|Indore|Bhopal|Nagpur|Coimbatore|Lucknow|Visakhapatnam|Vadodara)(?:\s*,\s*India)?)/i,
+    /\b(Bengaluru|Bangalore|Mumbai|Delhi|New Delhi|Chennai|Hyderabad|Pune|Kolkata|Ahmedabad|Jaipur|Surat|Gurugram|Gurgaon|Noida|Kochi|Chandigarh|Indore|Bhopal|Nagpur|Coimbatore|Lucknow|Visakhapatnam|Vadodara)\b/i,
+  ];
+
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (match?.[1]) {
+      return match[1].trim().replace(/[.,;]+$/, "");
+    }
+  }
+  return "";
+}
+
+export function resolveClaimLocation(claim = {}, record = {}) {
+  const directCandidates = [
+    claim?.location,
+    claim?.incidentLocation,
+    claim?.accidentLocation,
+    claim?.city,
+    claim?.locationName,
+    record?.location,
+    record?.incidentLocation,
+  ];
+
+  for (const cand of directCandidates) {
+    const extracted = extractLocationString(cand);
+    if (extracted) {
+      return extracted;
+    }
+  }
+
+  const docs = Array.isArray(record?.documents) ? record.documents : [];
+  for (const doc of docs) {
+    const ext = doc?.extractedData;
+    if (!ext || typeof ext !== "object") continue;
+    for (const key of ["incidentLocation", "location", "accidentLocation", "city"]) {
+      const extracted = extractLocationString(ext[key]);
+      if (extracted) {
+        return extracted;
+      }
+    }
+  }
+
+  const evRaw =
+    record?.checks?.evidence?.raw ||
+    record?.screeningResults?.evidence?.check?.raw ||
+    {};
+  const evList = Array.isArray(evRaw?.evidenceResults) ? evRaw.evidenceResults : [];
+  for (const ev of evList) {
+    for (const field of ["detectedContent", "relevanceExplanation"]) {
+      const found = extractLocationFromText(ev?.[field]);
+      if (found) return found;
+    }
   }
 
   return "—";

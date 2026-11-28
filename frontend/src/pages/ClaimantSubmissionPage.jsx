@@ -37,7 +37,7 @@ export default function ClaimantSubmissionPage({ record, navigate }) {
     );
   }
 
-  const { claim } = record;
+  const claim = record.claim || {};
   const documents = Array.isArray(record.documents) ? record.documents : [];
   const isProcessing = record.screeningStatus === "RUNNING";
   const resolvedLocation = resolveClaimLocation(claim, record);
