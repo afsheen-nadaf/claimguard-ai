@@ -11,8 +11,36 @@ table = boto3.resource("dynamodb").Table(os.environ["OPERATIONAL_CLAIMS_TABLE"])
 bedrock = boto3.client("bedrock-runtime")
 MODEL_ID = os.environ.get("BEDROCK_MODEL_ID", "amazon.nova-lite-v1:0")
 
-CHECK_ORDER = ["policy", "outlier", "forensics", "evidence"]  # same order as the Parallel branches
+CHECK_ORDER = ["policy", "outlier", "forensics", "evidence"]
 MAX_RESULT_BYTES = 100_000
+
+# AWS Pricing rates (ap-southeast-2 / Standard On-Demand)
+BEDROCK_RATES_PER_TOKEN = {
+    "amazon.nova-lite-v1:0": {
+        "input": 0.06 / 1_000_000,
+        "output": 0.24 / 1_000_000,
+        "cacheRead": 0.015 / 1_000_000,
+        "cacheWrite": 0.0,
+    },
+}
+DEFAULT_BEDROCK_RATE = {"input": 0.06 / 1_000_000, "output": 0.24 / 1_000_000, "cacheRead": 0.015 / 1_000_000, "cacheWrite": 0.0}
+
+SFN_TRANSITION_RATE_USD = 0.000025
+LAMBDA_REQUEST_RATE_USD = 0.20 / 1_000_000
+LAMBDA_GB_SEC_RATE_USD = 0.0000166667
+DYNAMODB_WRU_RATE_USD = 0.71 / 1_000_000
+DYNAMODB_RRU_RATE_USD = 0.1425 / 1_000_000
+S3_PUT_RATE_USD = 0.005 / 1_000
+S3_GET_RATE_USD = 0.0004 / 1_000
+
+FUNCTION_MEMORY_MB = {
+    "duplicate": 512,
+    "policy": 128,
+    "outlier": 128,
+    "forensics": 3008,
+    "evidence": 512,
+    "aggregate": 128,
+}
 
 SKIPPED = {
     "forensics": {
@@ -49,7 +77,6 @@ FORBIDDEN_TERMS_RE = re.compile(r"\b(fraud|fraudulent|fraudster|scam|fake|forged
 
 def parse(payload):
     try:
-        # parse_float=Decimal because boto3 rejects Python floats
         return json.loads(payload.get("body") or "{}", parse_float=Decimal)
     except (TypeError, ValueError):
         return {}
@@ -81,12 +108,20 @@ def _to_plain(obj):
     return obj
 
 
+def _to_decimal_tree(obj):
+    if isinstance(obj, float):
+        return Decimal(str(round(obj, 8)))
+    if isinstance(obj, dict):
+        return {k: _to_decimal_tree(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_to_decimal_tree(v) for v in obj]
+    return obj
+
+
 def extract_ground_truth_facts(claim_id, built):
-    """Deterministically extract verified signals without any LLM math or status guessing."""
     checks_summary = {}
     triggered = []
 
-    # 1. Policy
     p_entry = built["policy"]
     p_raw = _to_plain(p_entry.get("raw") or {})
     if p_entry["status"] != "done":
@@ -104,7 +139,6 @@ def extract_ground_truth_facts(claim_id, built):
         if state != "PASS":
             triggered.append("policy")
 
-    # 2. Duplicate
     d_entry = built["duplicate"]
     d_raw = _to_plain(d_entry.get("raw") or {})
     if d_entry["status"] != "done":
@@ -123,7 +157,6 @@ def extract_ground_truth_facts(claim_id, built):
         if state != "PASS":
             triggered.append("duplicate")
 
-    # 3. Outlier
     o_entry = built["outlier"]
     o_raw = _to_plain(o_entry.get("raw") or {})
     if o_entry["status"] != "done":
@@ -140,7 +173,6 @@ def extract_ground_truth_facts(claim_id, built):
         if state != "PASS":
             triggered.append("outlier")
 
-    # 4. Forensics
     f_entry = built["forensics"]
     f_raw = _to_plain(f_entry.get("raw") or {})
     if f_entry["status"] != "done":
@@ -182,7 +214,6 @@ def extract_ground_truth_facts(claim_id, built):
         if state != "PASS":
             triggered.append("forensics")
 
-    # 5. Evidence
     e_entry = built["evidence"]
     e_raw = _to_plain(e_entry.get("raw") or {})
     if e_entry["status"] != "done":
@@ -270,6 +301,14 @@ def generate_grounded_brief(facts, generated_at):
     )
 
     user_message = f"GROUND_TRUTH_FACTS:\n{json.dumps(facts, sort_keys=True)}"
+    usage_summary = {
+        "modelId": MODEL_ID,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadInputTokens": 0,
+        "cacheWriteInputTokens": 0,
+        "invocations": 0,
+    }
 
     try:
         response = bedrock.converse(
@@ -282,6 +321,13 @@ def generate_grounded_brief(facts, generated_at):
                 "maxTokens": 450,
             },
         )
+        u = response.get("usage") or {}
+        usage_summary["inputTokens"] = int(u.get("inputTokens") or 0)
+        usage_summary["outputTokens"] = int(u.get("outputTokens") or 0)
+        usage_summary["cacheReadInputTokens"] = int(u.get("cacheReadInputTokens") or 0)
+        usage_summary["cacheWriteInputTokens"] = int(u.get("cacheWriteInputTokens") or 0)
+        usage_summary["invocations"] = 1
+
         raw_text = response["output"]["message"]["content"][0]["text"].strip()
         if raw_text.startswith("```"):
             raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.DOTALL).strip()
@@ -316,7 +362,7 @@ def generate_grounded_brief(facts, generated_at):
         else:
             actions = [_sanitize_text(a) for a in raw_actions if _sanitize_text(a)][:3]
 
-        return {
+        brief = {
             "posture": facts["posture"],
             "triggeredChecks": facts["triggeredChecks"],
             "executiveSummary": exec_summary,
@@ -327,12 +373,135 @@ def generate_grounded_brief(facts, generated_at):
             "generationMode": "bedrock-nova-lite-grounded",
             "generatedAt": generated_at,
         }
+        return brief, usage_summary
     except Exception as exc:
         print(f"[AggregateResults] Falling back to deterministic brief for {facts['claimId']}: {exc}")
-        return deterministic_fallback_brief(facts, generated_at)
+        return deterministic_fallback_brief(facts, generated_at), usage_summary
+
+
+def compute_run_metrics(event, built, agg_duration_ms, agg_memory_mb, agg_usage, finished_ms):
+    started_ms = event.get("pipelineStartedAtMs")
+    try:
+        started_ms = int(started_ms) if started_ms is not None else None
+    except (TypeError, ValueError):
+        started_ms = None
+
+    total_pipeline_ms = (
+        max(agg_duration_ms, finished_ms - started_ms)
+        if started_ms and finished_ms >= started_ms
+        else agg_duration_ms
+    )
+
+    tokens = {
+        "inputTokens": agg_usage["inputTokens"],
+        "outputTokens": agg_usage["outputTokens"],
+        "cacheReadInputTokens": agg_usage["cacheReadInputTokens"],
+        "cacheWriteInputTokens": agg_usage["cacheWriteInputTokens"],
+        "invocations": agg_usage["invocations"],
+    }
+
+    step_latencies_ms = {"aggregate": agg_duration_ms}
+    lambda_invocations = 1  # AggregateResultsFunction
+    lambda_gb_seconds = (agg_memory_mb / 1024.0) * (agg_duration_ms / 1000.0)
+
+    for check_key, entry in built.items():
+        raw = _to_plain(entry.get("raw") or {})
+        telemetry = raw.get("telemetry") if isinstance(raw, dict) else None
+        mem_mb = FUNCTION_MEMORY_MB.get(check_key, 128)
+        dur_ms = 250  # conservative default if a check did not emit telemetry
+        if isinstance(telemetry, dict):
+            dur_ms = int(telemetry.get("durationMs") or dur_ms)
+            mem_mb = int(telemetry.get("memoryMb") or mem_mb)
+            b = telemetry.get("bedrock")
+            if isinstance(b, dict):
+                tokens["inputTokens"] += int(b.get("inputTokens") or 0)
+                tokens["outputTokens"] += int(b.get("outputTokens") or 0)
+                tokens["cacheReadInputTokens"] += int(b.get("cacheReadInputTokens") or 0)
+                tokens["cacheWriteInputTokens"] += int(b.get("cacheWriteInputTokens") or 0)
+                tokens["invocations"] += int(b.get("invocations") or 0)
+
+        if not raw.get("skipped"):
+            lambda_invocations += 1
+            lambda_gb_seconds += (mem_mb / 1024.0) * (dur_ms / 1000.0)
+        step_latencies_ms[check_key] = dur_ms
+
+    tokens["totalTokens"] = (
+        tokens["inputTokens"]
+        + tokens["outputTokens"]
+        + tokens["cacheReadInputTokens"]
+        + tokens["cacheWriteInputTokens"]
+    )
+
+    rates = BEDROCK_RATES_PER_TOKEN.get(MODEL_ID, DEFAULT_BEDROCK_RATE)
+    bedrock_cost = (
+        tokens["inputTokens"] * rates["input"]
+        + tokens["outputTokens"] * rates["output"]
+        + tokens["cacheReadInputTokens"] * rates["cacheRead"]
+        + tokens["cacheWriteInputTokens"] * rates["cacheWrite"]
+    )
+
+    # Approximate Step Functions Standard transitions for this execution
+    sfn_transitions = 15
+    sfn_cost = sfn_transitions * SFN_TRANSITION_RATE_USD
+
+    lambda_cost = (lambda_invocations * LAMBDA_REQUEST_RATE_USD) + (
+        lambda_gb_seconds * LAMBDA_GB_SEC_RATE_USD
+    )
+
+    docs = event.get("documents") or []
+    doc_count = len(docs) if isinstance(docs, list) else 0
+    wru_est = 6 + doc_count
+    rru_est = 8 + doc_count
+    dynamodb_cost = (wru_est * DYNAMODB_WRU_RATE_USD) + (rru_est * DYNAMODB_RRU_RATE_USD)
+
+    s3_cost = (max(1, doc_count) * S3_PUT_RATE_USD) + (max(1, doc_count) * 2 * S3_GET_RATE_USD)
+
+    total_cost_usd = bedrock_cost + sfn_cost + lambda_cost + dynamodb_cost + s3_cost
+
+    services = [
+        {
+            "service": "Amazon Bedrock",
+            "detail": f"{MODEL_ID} · {tokens['totalTokens']} tokens ({tokens['cacheReadInputTokens']} cached read)",
+            "costUsd": round(bedrock_cost, 8),
+        },
+        {
+            "service": "AWS Step Functions",
+            "detail": f"Standard Workflow · ~{sfn_transitions} transitions",
+            "costUsd": round(sfn_cost, 8),
+        },
+        {
+            "service": "AWS Lambda",
+            "detail": f"{lambda_invocations} invocations · {round(lambda_gb_seconds, 5)} GB-s",
+            "costUsd": round(lambda_cost, 8),
+        },
+        {
+            "service": "Amazon DynamoDB",
+            "detail": f"On-Demand · ~{wru_est} WRU, ~{rru_est} RRU",
+            "costUsd": round(dynamodb_cost, 8),
+        },
+        {
+            "service": "Amazon S3",
+            "detail": f"Standard · ~{max(1, doc_count)} PUT, ~{max(1, doc_count) * 2} GET",
+            "costUsd": round(s3_cost, 8),
+        },
+    ]
+
+    return {
+        "region": os.environ.get("AWS_REGION", "ap-southeast-2"),
+        "modelId": MODEL_ID,
+        "totalDurationMs": total_pipeline_ms,
+        "stepLatenciesMs": step_latencies_ms,
+        "tokens": tokens,
+        "services": services,
+        "totalCostUsd": round(total_cost_usd, 8),
+        "pricingBasis": "AWS On-Demand pricing (ap-southeast-2)",
+        "measuredAt": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 def lambda_handler(event, context):
+    started_ms = int(time.time() * 1000)
+    memory_mb = int(getattr(context, "memory_limit_in_mb", 128) or 128)
     claim_id, user_id = event["claimId"], event["userId"]
     now = datetime.now(timezone.utc).isoformat()
 
@@ -343,7 +512,13 @@ def lambda_handler(event, context):
                for k, v in built.items()}
 
     ground_truth = extract_ground_truth_facts(claim_id, built)
-    ai_assessment = generate_grounded_brief(ground_truth, now)
+    ai_assessment, agg_usage = generate_grounded_brief(ground_truth, now)
+
+    finished_ms = int(time.time() * 1000)
+    agg_duration_ms = max(1, finished_ms - started_ms)
+    run_metrics = compute_run_metrics(
+        event, built, agg_duration_ms, memory_mb, agg_usage, finished_ms
+    )
 
     key = {"claimId": claim_id}
     condition = "attribute_exists(claimId) AND userId = :userId"
@@ -358,6 +533,7 @@ def lambda_handler(event, context):
         "screeningStatus = :status",
         "screeningUpdatedAt = :now",
         "aiAssessment = :aiAssessment",
+        "runMetrics = :runMetrics",
     ]
     values = {f":{k}": v for k, v in results.items()}
     values.update({
@@ -365,6 +541,7 @@ def lambda_handler(event, context):
         ":now": now,
         ":userId": user_id,
         ":aiAssessment": ai_assessment,
+        ":runMetrics": _to_decimal_tree(run_metrics),
     })
     if isinstance(event.get("documents"), list):
         sets.append("documents = :documents")

@@ -59,6 +59,7 @@ export default function StickyNavSidebar({
     { id: "section-forensics", label: "Forensics", icon: "image" },
     { id: "section-evidence", label: "Evidence", icon: "search" },
     { id: "section-consistency", label: "Docs & Images", icon: "layers" },
+    { id: "section-metrics", label: "Run Metrics & Cost", icon: "chart" },
     { id: "section-details", label: "Details", icon: "info" },
   ];
 

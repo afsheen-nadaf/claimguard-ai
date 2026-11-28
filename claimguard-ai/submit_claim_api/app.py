@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import time
 
 import boto3
 from claimguard_auth import (
@@ -85,10 +86,12 @@ def lambda_handler(event, context):
     claim = {f: body[f] for f in REQUIRED}
     claimant_name = str(body.get("claimantName") or "").strip()[:120]
     description = str(body.get("description") or "")[:5000]
+    pipeline_started_at_ms = int(time.time() * 1000)
 
     pipeline_input = {
         "claimId": claim_id,
         "userId": identity["userId"],
+        "pipelineStartedAtMs": pipeline_started_at_ms,
         "documents": stored_documents,
         "skip": {"forensics": not image_keys, "evidence": not evidence},
         "events": {

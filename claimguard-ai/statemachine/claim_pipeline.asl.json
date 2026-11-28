@@ -109,7 +109,14 @@
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${AggregateResultsFunctionArn}",
-        "Payload": {"claimId.$": "$.claimId", "userId.$": "$.userId", "duplicate.$": "$.duplicate", "checks.$": "$.checks"}
+        "Payload": {
+          "claimId.$": "$.claimId",
+          "userId.$": "$.userId",
+          "pipelineStartedAtMs.$": "$.pipelineStartedAtMs",
+          "documents.$": "$.documents",
+          "duplicate.$": "$.duplicate",
+          "checks.$": "$.checks"
+        }
       },
       "ResultPath": null,
       "Retry": [

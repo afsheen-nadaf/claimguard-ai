@@ -107,6 +107,7 @@ function mapCloudClaim(claim, role) {
     submittedAt,
     screeningStatus: claim.screeningStatus || "UNAVAILABLE",
     aiAssessment: claim.aiAssessment || null,
+    runMetrics: claim.runMetrics || null,
     claim: {
       claimantName: claim.claimantName || "",
       policyNumber: claim.policyNumber || "",
@@ -192,6 +193,7 @@ function mergeRecords(current, incoming) {
             ? record.screeningStatus
             : existing.screeningStatus,
         aiAssessment: record.aiAssessment || existing.aiAssessment || null,
+        runMetrics: record.runMetrics || existing.runMetrics || null,
         claim: {
           ...existing.claim,
           ...record.claim,
@@ -482,6 +484,7 @@ export function useScreenings(userId, role) {
           submittedAt: Date.now(),
           screeningStatus: "RUNNING",
           aiAssessment: null,
+          runMetrics: null,
           claim,
           documents,
           checks,

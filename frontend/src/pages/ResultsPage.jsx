@@ -24,6 +24,26 @@ import {
 } from "../lib/screening";
 import { formatBytes, formatDate, formatDateTime, formatINR } from "../lib/format";
 
+function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return "—";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+function formatUsd(val) {
+  const n = Number(val || 0);
+  if (!Number.isFinite(n)) return "$0.000000";
+  return `$${n.toFixed(6)}`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
 export default function ResultsPage({ record, onRetry, navigate }) {
   const [copied, setCopied] = useState(false);
   const [previewDoc, setPreviewDoc] = useState(null);
@@ -84,6 +104,18 @@ export default function ResultsPage({ record, onRetry, navigate }) {
   const riskScore = calculateRiskScore(screeningChecks);
   const { claim } = record;
   const policyHolderName = screeningChecks.policy?.raw?.policyHolderName || null;
+  const runMetrics = record.runMetrics || null;
+  const tokens = runMetrics?.tokens || {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadInputTokens: 0,
+    cacheWriteInputTokens: 0,
+    totalTokens: 0,
+  };
+  const serviceBreakdown = Array.isArray(runMetrics?.serviceBreakdown)
+    ? runMetrics.serviceBreakdown
+    : [];
+
   const checksNeedingAttention = getChecksNeedingAttention(screeningChecks);
   const firstFlaggedCheck = checksNeedingAttention.find(
     (key) => screeningChecks[key].result?.state === "review"
@@ -110,6 +142,99 @@ export default function ResultsPage({ record, onRetry, navigate }) {
     } catch {
       toast.error("Could not copy to clipboard");
     }
+  }
+
+  function handleDownloadReport() {
+    const checkRowsHtml = checks
+      .map(({ id: cid, check: c }) => {
+        const state = c.result?.state || c.status || "unknown";
+        const headline = c.result?.headline || c.error || "Completed";
+        return `<tr>
+          <td><strong>${escapeHtml(CHECKS[cid].title)}</strong></td>
+          <td>${escapeHtml(state.toUpperCase())}</td>
+          <td>${escapeHtml(headline)}</td>
+        </tr>`;
+      })
+      .join("");
+
+    const costRowsHtml = serviceBreakdown
+      .map(
+        (s) => `<tr>
+          <td><strong>${escapeHtml(s.service)}</strong></td>
+          <td>${escapeHtml(s.modelOrDetail || "")}</td>
+          <td>${escapeHtml(s.usageSummary || "")}</td>
+          <td style="text-align:right;font-family:monospace;">${escapeHtml(formatUsd(s.costUsd))}</td>
+        </tr>`
+      )
+      .join("");
+
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>ClaimGuard AI Audit Report — ${escapeHtml(record.id)}</title>
+  <style>
+    body { font-family: Arial, sans-serif; color: #18181b; margin: 32px; line-height: 1.5; }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    .meta { color: #52525b; font-size: 13px; margin-bottom: 24px; }
+    h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 0.06em; color: #4c1d95; border-bottom: 1px solid #e4e4e7; padding-bottom: 6px; margin-top: 24px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+    th, td { border: 1px solid #e4e4e7; padding: 8px 10px; text-align: left; }
+    th { background: #f4f4f5; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+    .kpi { border: 1px solid #e4e4e7; border-radius: 8px; padding: 12px; background: #fafafa; }
+    .kpi-label { font-size: 11px; color: #71717a; text-transform: uppercase; }
+    .kpi-val { font-size: 18px; font-weight: bold; margin-top: 4px; }
+    .note { font-size: 12px; color: #71717a; margin-top: 18px; }
+  </style>
+</head>
+<body>
+  <h1>ClaimGuard AI — Adjuster Screening Report</h1>
+  <div class="meta">Claim ID: <strong>${escapeHtml(record.id)}</strong> · Generated: ${escapeHtml(new Date().toISOString())}</div>
+
+  <div class="kpi-grid">
+    <div class="kpi"><div class="kpi-label">Risk Score</div><div class="kpi-val">${riskScore} / 100</div></div>
+    <div class="kpi"><div class="kpi-label">Pipeline Runtime</div><div class="kpi-val">${escapeHtml(formatDuration(runMetrics?.totalDurationMs))}</div></div>
+    <div class="kpi"><div class="kpi-label">Estimated Run Cost</div><div class="kpi-val">${escapeHtml(formatUsd(runMetrics?.totalCostUsd))}</div></div>
+  </div>
+
+  <h2>Claim Details</h2>
+  <table>
+    <tr><th>Claimant</th><td>${escapeHtml(claim.claimantName || "—")}</td><th>Policy Number</th><td>${escapeHtml(claim.policyNumber || "—")}</td></tr>
+    <tr><th>Claim Type</th><td>${escapeHtml(claim.claimType || "—")}</td><th>Incident Date</th><td>${escapeHtml(formatDate(claim.incidentDate))}</td></tr>
+    <tr><th>Claim Amount</th><td>${escapeHtml(formatINR(claim.claimAmountINR))}</td><th>Submitted</th><td>${escapeHtml(formatDateTime(record.submittedAt))}</td></tr>
+  </table>
+
+  <h2>AI Narrative Synthesis</h2>
+  <p>${escapeHtml(record.aiAssessment?.executiveSummary || "No AI narrative available.")}</p>
+
+  <h2>Screening Checks</h2>
+  <table>
+    <thead><tr><th>Check</th><th>Status</th><th>Summary</th></tr></thead>
+    <tbody>${checkRowsHtml}</tbody>
+  </table>
+
+  <h2>Bedrock Tokens &amp; Service Cost Breakdown</h2>
+  <p>Tokens — Input: <strong>${Number(tokens.inputTokens || 0).toLocaleString()}</strong> · Output: <strong>${Number(tokens.outputTokens || 0).toLocaleString()}</strong> · Cache Read: <strong>${Number(tokens.cacheReadInputTokens || 0).toLocaleString()}</strong> · Cache Write: <strong>${Number(tokens.cacheWriteInputTokens || 0).toLocaleString()}</strong> · Total: <strong>${Number(tokens.totalTokens || 0).toLocaleString()}</strong></p>
+  <table>
+    <thead><tr><th>AWS Service</th><th>Component</th><th>Usage</th><th style="text-align:right;">Est. Cost (USD)</th></tr></thead>
+    <tbody>${costRowsHtml || `<tr><td colspan="4">Run metrics recorded after pipeline completion.</td></tr>`}</tbody>
+  </table>
+
+  <p class="note">${escapeHtml(runMetrics?.pricingBasis || "Decision-support output for human adjuster review. Not a final coverage determination.")}</p>
+</body>
+</html>`;
+
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `claimguard-report-${record.id}.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast.success("Audit report downloaded");
   }
 
   async function handleViewDocument(doc) {
@@ -139,48 +264,21 @@ export default function ResultsPage({ record, onRetry, navigate }) {
     { id: "outlier", label: "Outlier", check: screeningChecks.outlier, gradient: "from-purple-700 to-purple-600" },
     { id: "forensics", label: "Forensics", check: screeningChecks.forensics, gradient: "from-purple-600 to-purple-500" },
     { id: "evidence", label: "Evidence", check: screeningChecks.evidence, gradient: "from-purple-500 to-purple-400" },
-    { id: "consistency", label: "Docs & Images", check: screeningChecks.consistency, gradient: "from-purple-400 to-purple-300" },
+    { id: "consistency", label: "Consistency", check: screeningChecks.consistency, gradient: "from-purple-400 to-purple-300" },
   ];
 
   const flaggedChecks = checks.filter((c) => c.check.result?.state === "review");
   const passedChecks = checks.filter((c) => c.check.result?.state === "pass");
   const skippedChecks = checks.filter((c) => c.check.result?.state === "skipped");
-  const incompleteChecks = checks.filter(
-    (c) =>
-      c.check.status === "error" ||
-      c.check.result?.state === "inconclusive"
-  );
 
   const timelineEvents = [
     { icon: "upload", title: "Claim Submitted", time: formatDateTime(record.submittedAt), type: "info" },
     { icon: "play", title: "Screening Started", time: formatDateTime(record.submittedAt), type: "info" },
-    ...checks.map(c => ({
-      icon: c.check.result?.state === "pass"
-        ? "checkCircle"
-        : c.check.result?.state === "review"
-          ? "alertTriangle"
-          : c.check.result?.state === "skipped"
-            ? "info"
-            : c.check.result?.state === "inconclusive" || c.check.status === "error"
-              ? "alertTriangle"
-              : "clock",
-      title: `${CHECKS[c.id].title} ${
-        c.check.result?.state === "pass"
-          ? "Passed"
-          : c.check.result?.state === "review"
-            ? "Flagged"
-            : c.check.result?.state === "skipped"
-              ? "Skipped"
-              : c.check.result?.state === "inconclusive" || c.check.status === "error"
-                ? "Incomplete"
-                : "Completed"
-      }`,
+    ...checks.map((c) => ({
+      icon: c.check.result?.state === "pass" ? "checkCircle" : c.check.result?.state === "review" ? "alertTriangle" : c.check.result?.state === "skipped" ? "info" : "clock",
+      title: `${CHECKS[c.id].title} ${c.check.result?.state === "pass" ? "Passed" : c.check.result?.state === "review" ? "Flagged" : c.check.result?.state === "skipped" ? "Skipped" : "Completed"}`,
       time: formatDateTime(record.submittedAt),
-      type: c.check.result?.state === "pass"
-        ? "success"
-        : c.check.result?.state === "review" || c.check.result?.state === "inconclusive" || c.check.status === "error"
-          ? "warning"
-          : "info",
+      type: c.check.result?.state === "pass" ? "success" : c.check.result?.state === "review" ? "warning" : "info",
     })),
     { icon: "flag", title: "Ready for Review", time: formatDateTime(record.submittedAt), type: "warning" },
   ];
@@ -263,6 +361,14 @@ export default function ResultsPage({ record, onRetry, navigate }) {
             <div className="flex items-center gap-3 flex-shrink-0">
               <button
                 type="button"
+                className="px-4 py-2.5 bg-purple-700/80 text-white border border-purple-500/40 rounded-xl font-semibold hover:bg-purple-600 transition-all flex items-center gap-2 shadow-lg"
+                onClick={handleDownloadReport}
+              >
+                <Icon name="download" size={16} />
+                <span>Download Report</span>
+              </button>
+              <button
+                type="button"
                 className="px-4 py-2.5 bg-[#251d33] text-purple-100 border border-purple-700/30 rounded-xl font-semibold hover:bg-[#2d2440] hover:border-purple-600/50 transition-all flex items-center gap-2"
                 onClick={() => navigate("/history")}
               >
@@ -282,7 +388,6 @@ export default function ResultsPage({ record, onRetry, navigate }) {
           flaggedChecks={flaggedChecks}
           passedChecks={passedChecks}
           skippedChecks={skippedChecks}
-          incompleteChecks={incompleteChecks}
         />
 
         {/* Main Content */}
@@ -417,12 +522,10 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                   )}
                 </div>
                 <div className="space-y-4">
-                  {/* Amount - Horizontal on top */}
                   <div className="text-center p-4 bg-purple-950/60 rounded-2xl border border-purple-800/50">
                     <div className="text-2xl font-bold text-[#f5f0e8] mb-1">{formatINR(claim.claimAmountINR)}</div>
                     <div className="text-[10px] text-purple-300 uppercase tracking-wider font-semibold">Claim Amount</div>
                   </div>
-                  {/* Flagged and Passed - 2 columns below */}
                   <div className="grid grid-cols-2 gap-4">
                     <div className="text-center p-4 bg-purple-950/60 rounded-2xl border border-purple-800/50">
                       <div className="text-3xl font-bold text-amber-400 mb-1">{flaggedChecks.length}</div>
@@ -521,9 +624,7 @@ export default function ResultsPage({ record, onRetry, navigate }) {
                   state={check.result?.state || check.status}
                   label={
                     check.result?.state === "skipped"
-                      ? id === "forensics"
-                        ? "Skipped · no images"
-                        : "Skipped"
+                      ? "Skipped · no images"
                       : check.result?.kind === "skipped"
                         ? "Skipped"
                         : undefined
@@ -532,16 +633,100 @@ export default function ResultsPage({ record, onRetry, navigate }) {
               </div>
               <div className="bg-gradient-to-br from-[#1a1425]/80 to-[#251d33]/60 backdrop-blur-md border border-purple-700/30 rounded-2xl p-8 shadow-xl">
                 {id === "policy" && <PolicyResult result={check.result || {}} policyNumber={claim.policyNumber} />}
-                {id === "duplicate" && <DuplicateResult result={check.result || {}} claimId={record.id} record={record} />}
+                {id === "duplicate" && <DuplicateResult result={check.result || {}} claimId={record.id} />}
                 {id === "outlier" && <OutlierResult result={check.result || { metrics: {}, details: [] }} claim={claim} />}
                 {id === "forensics" && <ImageForensicsSection record={record} check={check} onRetry={() => onRetry(record, "forensics")} />}
                 {id === "evidence" && <EvidenceResult result={check.result || {}} />}
-                {id === "consistency" && (
-                  <ConsistencyResult result={check.result} status={check.status} />
-                )}
+                {id === "consistency" && <ConsistencyResult result={check.result || {}} />}
               </div>
             </section>
           ))}
+
+          {/* Pipeline Metrics & Service Cost Breakdown */}
+          <section id="section-metrics" data-section className="mb-12 scroll-mt-32">
+            <h2 className="flex items-center gap-3 text-2xl font-bold text-white mb-6">
+              <Icon name="chart" size={22} className="text-purple-400" />
+              <span>Pipeline Metrics &amp; Service Cost Breakdown</span>
+            </h2>
+
+            <div className="bg-gradient-to-br from-[#1a1425]/80 to-[#251d33]/60 backdrop-blur-md border border-purple-700/30 rounded-2xl p-8 shadow-xl space-y-6">
+              <div className="grid sm:grid-cols-3 gap-4">
+                <div className="p-4 rounded-xl bg-purple-950/60 border border-purple-800/50">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-purple-300 mb-1">
+                    Total Pipeline Runtime
+                  </div>
+                  <div className="text-2xl font-bold text-white">
+                    {formatDuration(runMetrics?.totalDurationMs)}
+                  </div>
+                  <div className="text-xs text-purple-400 mt-1">
+                    Region: {runMetrics?.region || "ap-southeast-2"}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-purple-950/60 border border-purple-800/50">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-purple-300 mb-1">
+                    Bedrock Tokens Consumed
+                  </div>
+                  <div className="text-2xl font-bold text-white">
+                    {Number(tokens.totalTokens || 0).toLocaleString()}
+                  </div>
+                  <div className="text-xs text-purple-300 mt-1">
+                    In: {Number(tokens.inputTokens || 0).toLocaleString()} · Out:{" "}
+                    {Number(tokens.outputTokens || 0).toLocaleString()}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-purple-950/60 border border-purple-800/50">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-purple-300 mb-1">
+                    Estimated Total Run Cost
+                  </div>
+                  <div className="text-2xl font-bold text-emerald-400">
+                    {formatUsd(runMetrics?.totalCostUsd)}
+                  </div>
+                  <div className="text-xs text-purple-300 mt-1">
+                    Cache Read: {Number(tokens.cacheReadInputTokens || 0).toLocaleString()} · Write:{" "}
+                    {Number(tokens.cacheWriteInputTokens || 0).toLocaleString()}
+                  </div>
+                </div>
+              </div>
+
+              {serviceBreakdown.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm border-collapse">
+                    <thead>
+                      <tr className="border-b border-purple-800/50 text-left text-[11px] uppercase tracking-wider text-purple-300">
+                        <th className="py-3 pr-4">Service</th>
+                        <th className="py-3 px-4">Component</th>
+                        <th className="py-3 px-4">Usage</th>
+                        <th className="py-3 pl-4 text-right">Est. Cost (USD)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-purple-800/30">
+                      {serviceBreakdown.map((item, index) => (
+                        <tr key={`${item.service}-${index}`} className="text-purple-100">
+                          <td className="py-3.5 pr-4 font-semibold text-white">{item.service}</td>
+                          <td className="py-3.5 px-4 text-purple-200">{item.modelOrDetail}</td>
+                          <td className="py-3.5 px-4 text-purple-300">{item.usageSummary}</td>
+                          <td className="py-3.5 pl-4 text-right font-mono font-semibold text-emerald-300">
+                            {formatUsd(item.costUsd)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-sm text-purple-300">
+                  Per-run telemetry appears here after a claim completes through the updated pipeline.
+                </p>
+              )}
+
+              <p className="text-xs text-purple-400 pt-2 border-t border-purple-800/40">
+                {runMetrics?.pricingBasis ||
+                  "AWS Step Functions & Lambda official pricing rates + ap-southeast-2 Bedrock/DynamoDB/S3 rates (estimated per run)."}
+              </p>
+            </div>
+          </section>
 
           {/* Details Section */}
           <section id="section-details" data-section className="mb-12 scroll-mt-32">

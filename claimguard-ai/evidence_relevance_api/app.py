@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import time
 from pathlib import PurePosixPath
 from urllib.parse import unquote
 
@@ -29,8 +30,8 @@ BUCKET_NAME = os.environ.get("CLAIM_PACKETS_BUCKET", "")
 MODEL_ID = os.environ.get("BEDROCK_MODEL_ID", "amazon.nova-lite-v1:0")
 CORS_ORIGIN = os.environ.get("CORS_ORIGIN")
 
-MAX_IMAGE_SIZE = 10 * 1024 * 1024  # 10 MB per image
-MAX_PDF_SIZE = int(os.environ.get("MAX_PDF_SIZE", str(int(4.5 * 1024 * 1024))))  # 4.5 MiB per PDF
+MAX_IMAGE_SIZE = 10 * 1024 * 1024
+MAX_PDF_SIZE = int(os.environ.get("MAX_PDF_SIZE", str(int(4.5 * 1024 * 1024))))
 MAX_EVIDENCE_ITEMS = 3
 
 ALLOWED_TYPES = {
@@ -172,7 +173,6 @@ def response(status_code, body):
 
 
 def extract_json(text):
-    """Parse JSON even if model wraps it in Markdown code fences."""
     cleaned = text.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
     cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -182,8 +182,16 @@ def extract_json(text):
         return None
 
 
+def add_usage(acc, bedrock_res):
+    usage = (bedrock_res or {}).get("usage") or {}
+    acc["inputTokens"] += int(usage.get("inputTokens") or 0)
+    acc["outputTokens"] += int(usage.get("outputTokens") or 0)
+    acc["cacheReadInputTokens"] += int(usage.get("cacheReadInputTokens") or 0)
+    acc["cacheWriteInputTokens"] += int(usage.get("cacheWriteInputTokens") or 0)
+    acc["invocations"] += 1
+
+
 def sanitize_model_assessment(raw_data):
-    """Ensure parsed model output conforms strictly to API contract."""
     if not isinstance(raw_data, dict):
         return None
 
@@ -215,7 +223,6 @@ def sanitize_model_assessment(raw_data):
 
 
 def validate_evidence_key(key, claim_id):
-    """Validate S3 key belongs strictly to incoming/{claimId}/ without path traversal."""
     if not isinstance(key, str) or not key.strip():
         raise ValueError("Missing or invalid evidence key")
 
@@ -237,23 +244,15 @@ def validate_evidence_key(key, claim_id):
 
 
 def sanitize_document_name(key):
-    """
-    Sanitize filename from validated S3 key for Bedrock Converse document block.
-    Conforms to Bedrock document name requirements: ^[a-zA-Z0-9\\s\\-\\(\\)\\[\\]]{1,100}$
-    Ensures name is non-empty and does not begin with a period.
-    """
     filename = PurePosixPath(key).name
     safe_name = re.sub(r"[^A-Za-z0-9\s\-\(\)\[\]]", "-", filename)[:100].strip() or "claim-document"
-
     safe_name = safe_name.lstrip(".- ") or "claim-document"
     if not safe_name or safe_name.startswith("."):
         safe_name = "claim-document"
-
     return safe_name[:100]
 
 
 def validate_file_magic_bytes(data, expected_format=None):
-    """Validate binary file type using magic bytes."""
     if data.startswith(b"\xff\xd8\xff"):
         detected = "jpeg"
     elif data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -272,6 +271,17 @@ def validate_file_magic_bytes(data, expected_format=None):
 
 
 def lambda_handler(event, context):
+    started_ms = int(time.time() * 1000)
+    memory_mb = int(getattr(context, "memory_limit_in_mb", 512) or 512)
+    bedrock_acc = {
+        "modelId": MODEL_ID,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadInputTokens": 0,
+        "cacheWriteInputTokens": 0,
+        "invocations": 0,
+    }
+
     if event.get("httpMethod") == "OPTIONS":
         return response(200, {"message": "CORS preflight successful"})
 
@@ -289,7 +299,6 @@ def lambda_handler(event, context):
     except json.JSONDecodeError:
         return response(400, {"error": "Request body must be valid JSON"})
 
-    # Validate claim context
     claim_id = str(request.get("claimId", "")).strip()
     claim_type = str(request.get("claimType", "")).strip()
     incident_description = str(request.get("incidentDescription", "")).strip()
@@ -313,7 +322,6 @@ def lambda_handler(event, context):
             {"error": f"A maximum of {MAX_EVIDENCE_ITEMS} evidence items can be validated per request"},
         )
 
-    # Validate each evidence key and content type before processing
     cleaned_items = []
     seen_keys = set()
 
@@ -413,6 +421,8 @@ def lambda_handler(event, context):
                 messages=[{"role": "user", "content": content_blocks}],
                 inferenceConfig={"temperature": 0, "maxTokens": 1000},
             )
+            add_usage(bedrock_acc, bedrock_res)
+            duration_ms = max(1, int(time.time() * 1000) - started_ms)
             cblocks = bedrock_res.get("output", {}).get("message", {}).get("content", [])
             model_text = "\n".join(b["text"] for b in cblocks if "text" in b).strip()
             parsed = sanitize_cross_photo_assessment(extract_json(model_text), loaded_images)
@@ -435,6 +445,11 @@ def lambda_handler(event, context):
                 "claimId": claim_id,
                 "mode": "CROSS_EVIDENCE_PHOTOS",
                 "evidenceComparison": parsed,
+                "telemetry": {
+                    "durationMs": duration_ms,
+                    "memoryMb": memory_mb,
+                    "bedrock": bedrock_acc,
+                },
                 "disclaimer": DISCLAIMER,
             })
         except ClientError as exc:
@@ -445,7 +460,6 @@ def lambda_handler(event, context):
 
     evidence_results = []
 
-    # Process each evidence item independently with isolated error handling
     for item in cleaned_items:
         key = item["key"]
         file_name = item["fileName"]
@@ -455,7 +469,6 @@ def lambda_handler(event, context):
         expected_format = "pdf" if is_pdf else None
         max_size = MAX_PDF_SIZE if is_pdf else MAX_IMAGE_SIZE
 
-        # 1. Fetch S3 object metadata and binary content
         file_bytes = None
         detected_format = None
         item_error = None
@@ -509,7 +522,6 @@ def lambda_handler(event, context):
             })
             continue
 
-        # 2. Construct prompt and native Bedrock Converse content block
         prompt = RELEVANCE_PROMPT_TEMPLATE.format(
             claim_type=claim_type,
             incident_description=incident_description,
@@ -553,6 +565,7 @@ def lambda_handler(event, context):
                     "maxTokens": 1000,
                 },
             )
+            add_usage(bedrock_acc, bedrock_res)
 
             content_blocks = bedrock_res.get("output", {}).get("message", {}).get("content", [])
             model_text = "\n".join(
@@ -625,7 +638,6 @@ def lambda_handler(event, context):
                 "confidenceScore": 0.0,
             })
 
-    # Compute overall status
     total_items = len(evidence_results)
     error_count = sum(1 for res in evidence_results if res.get("status") == "ERROR")
     completed_count = total_items - error_count
@@ -637,8 +649,6 @@ def lambda_handler(event, context):
     else:
         overall_status = "FAILED"
 
-    # Compute overall verdict and human review requirement
-    # Safety invariant: overall verdict must NEVER be RELEVANT if any item is mismatch, uncertain, or failed.
     verdicts = [res["verdict"] for res in evidence_results]
     has_errors = error_count > 0
 
@@ -655,11 +665,18 @@ def lambda_handler(event, context):
         overall_verdict = "UNCERTAIN"
         requires_review = True
 
+    duration_ms = max(1, int(time.time() * 1000) - started_ms)
+
     return response(200, {
         "claimId": claim_id,
         "overallStatus": overall_status,
         "overallVerdict": overall_verdict,
         "requiresReview": requires_review,
         "evidenceResults": evidence_results,
+        "telemetry": {
+            "durationMs": duration_ms,
+            "memoryMb": memory_mb,
+            "bedrock": bedrock_acc,
+        },
         "disclaimer": DISCLAIMER,
     })
