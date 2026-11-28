@@ -83,19 +83,32 @@ export function getOriginalFileName(doc) {
   return null;
 }
 
+function cleanLocationMatch(rawMatch) {
+  if (typeof rawMatch !== "string") return "";
+  return rawMatch
+    .replace(/\b(?:for\s+(?:a|an|the)|during|in\s+which|where|with|that|and\s+(?:a|an|the)\s+(?:rear|front|side|vehicle|car|bike|auto|collision|accident))\b.*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.,;]+$/, "");
+}
+
 function extractLocationFromText(text) {
   if (typeof text !== "string" || !text.trim()) return "";
 
   const patterns = [
-    /\b(?:at|near|on|along)\s+([A-Z][A-Za-z0-9\s.'-]{2,45}?(?:Junction|Signal|Road|Street|Marg|Circle|Layout|Nagar|Cross|Highway|Flyover|Bridge|Square|Area|Sector|Phase\s*\d+)(?:\s*,\s*[A-Z][A-Za-z\s'-]{2,30})?)/,
-    /\b(?:in|at)\s+([A-Z][A-Za-z0-9\s.'-]{2,35}?,\s*(?:Bengaluru|Bangalore|Mumbai|Delhi|New Delhi|Chennai|Hyderabad|Pune|Kolkata|Ahmedabad|Jaipur|Surat|Gurugram|Gurgaon|Noida|Kochi|Chandigarh|Indore|Bhopal|Nagpur|Coimbatore|Lucknow|Visakhapatnam|Vadodara)(?:\s*,\s*India)?)/i,
+    // Full comma-separated address/location after at/near/on/along/in
+    /\b(?:at|near|on|along|in)\s+([A-Z][A-Za-z0-9\s.'-]*(?:Junction|Signal|Road|Street|Marg|Circle|Layout|Nagar|Cross|Highway|Flyover|Bridge|Square|Area|Sector|Phase\s*\d+)(?:\s*,\s*[A-Za-z0-9\s.'-]+){0,5})/,
+    // City + optional state/country tail
+    /\b([A-Z][A-Za-z0-9\s.'-]{1,40}?(?:\s*,\s*(?:Bengaluru|Bangalore|Mumbai|Delhi|New Delhi|Chennai|Hyderabad|Pune|Kolkata|Ahmedabad|Jaipur|Surat|Gurugram|Gurgaon|Noida|Kochi|Chandigarh|Indore|Bhopal|Nagpur|Coimbatore|Lucknow|Visakhapatnam|Vadodara))(?:\s*,\s*[A-Za-z\s'-]{2,30}){0,2})/i,
+    // Standalone city fallback
     /\b(Bengaluru|Bangalore|Mumbai|Delhi|New Delhi|Chennai|Hyderabad|Pune|Kolkata|Ahmedabad|Jaipur|Surat|Gurugram|Gurgaon|Noida|Kochi|Chandigarh|Indore|Bhopal|Nagpur|Coimbatore|Lucknow|Visakhapatnam|Vadodara)\b/i,
   ];
 
   for (const pattern of patterns) {
     const match = text.match(pattern);
     if (match?.[1]) {
-      return match[1].trim().replace(/[.,;]+$/, "");
+      const cleaned = cleanLocationMatch(match[1]);
+      if (cleaned) return cleaned;
     }
   }
   return "";
