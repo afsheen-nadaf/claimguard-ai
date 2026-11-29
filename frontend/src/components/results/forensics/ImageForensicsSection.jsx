@@ -3,6 +3,7 @@ import Icon from "../../Icon";
 import { Callout, Card, Spinner, StatusBadge } from "../../ui";
 import { formatBytes } from "../../../lib/format.js";
 import {
+  buildForensicTakeaways,
   extractForensicsOverview,
   normalizeAiGeneration,
   normalizeCompression,
@@ -21,22 +22,36 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
 
   const imagesList = overview.imagesList;
   const activeImage = imagesList[selectedIdx] || imagesList[0] || null;
+  const activeS3Key = activeImage?.s3Key || null;
+
+  const matchedRecordDoc = Array.isArray(record?.documents)
+    ? record.documents.find(
+        (d) =>
+          (activeS3Key && (d.s3Key === activeS3Key || d.key === activeS3Key)) ||
+          (activeImage?.fileName && (d.name === activeImage.fileName || d.originalName === activeImage.fileName))
+      )
+    : null;
+
   const activeDoc =
+    matchedRecordDoc ||
     overview.imageDocs[selectedIdx] ||
     (activeImage
       ? {
           name: activeImage.fileName,
+          originalName: activeImage.fileName,
           size: activeImage.fileSizeBytes ?? activeImage.size,
         }
       : overview.imageDocs[0] || null);
 
-  const activeFileName =
-    activeImage?.fileName || activeDoc?.name || "Uploaded claim image";
+  const activeOriginalName =
+    activeDoc?.originalName ||
+    activeDoc?.name ||
+    activeImage?.fileName ||
+    "Uploaded claim image";
+  const activeStoredName = activeS3Key ? activeS3Key.split("/").pop() : activeImage?.fileName || null;
   const activeFileSize =
     activeImage?.fileSizeBytes ?? activeImage?.size ?? activeDoc?.size ?? null;
-  const activeS3Key = activeImage?.s3Key || null;
 
-  // Compute status for the active image
   const imageAnalyses = activeImage?.analyses || {};
   const activeAnalysesValues = Object.values(imageAnalyses);
   let activeImageStatus = "AWAITING_ANALYSIS";
@@ -62,7 +77,6 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
     activeImageStatus = overview.rawForensics.analysisStatus;
   }
 
-  // Raw entries from API response
   const rawAiEntry = activeImage?.analyses?.aiGeneration || null;
   const rawMetaEntry =
     activeImage?.analyses?.metadata || overview.rawForensics?.metadata || null;
@@ -77,11 +91,25 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
     null;
   const rawReviewEntry = activeImage?.review || null;
 
+  const incidentDate =
+    record?.incidentDate ||
+    record?.claim?.incidentDate ||
+    record?.raw?.incidentDate ||
+    null;
+
   const aiGeneration = normalizeAiGeneration(rawAiEntry, activeDoc);
-  const metadata = normalizeMetadata(rawMetaEntry, activeDoc);
+  const metadata = normalizeMetadata(rawMetaEntry, activeDoc, incidentDate);
   const compression = normalizeCompression(rawCompEntry, activeDoc);
   const quality = normalizeQuality(rawQualEntry, activeDoc);
   const review = normalizeReview(rawReviewEntry);
+  const takeaways = buildForensicTakeaways({
+    overview,
+    aiGeneration,
+    metadata,
+    compression,
+    quality,
+    review,
+  });
 
   const isRunning =
     check?.status === "running" || overview.analysisState === "running";
@@ -90,13 +118,15 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
 
   return (
     <section
+      id="check-forensics"
       className="image-forensics-section mt"
       aria-labelledby="forensics-title"
     >
       <div className="section-head">
         <div>
           <div className="eyebrow">IMAGE FORENSICS</div>
-          <h2 id="forensics-title" className="section-title">
+          <h2 id="forensics-title" className="section-title forensics-title">
+            <Icon name="image" size={20} />
             Image Forensics Analysis
           </h2>
           <p className="muted small">
@@ -112,7 +142,7 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
                 : isRunning
                 ? "idle"
                 : overview.isSkipped
-                ? "idle"
+                ? "skipped"
                 : overview.analysisState === "pass"
                 ? "pass"
                 : overview.analysisState === "review"
@@ -133,7 +163,6 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
         </div>
       </div>
 
-      {/* Telemetry Overview Card */}
       <Card className="forensics-overview-card">
         <div className="mini-label">Forensics Telemetry Overview</div>
 
@@ -150,15 +179,19 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
 
           <div className="forensics-stat-tile">
             <span className="stat-label">Checks completed</span>
-            <strong className="stat-value">
+            <strong className={`stat-value ${!overview.hasRawData ? "stat-value-compact" : ""}`}>
               {isRunning
                 ? "Running…"
+                : overview.isSkipped
+                ? "Skipped"
                 : overview.hasRawData
                 ? `${overview.analysesCompleted} checks`
                 : `${overview.imagesAnalyzed} processed`}
             </strong>
             <span className="stat-sub muted small">
-              {overview.analysesWithErrors > 0
+              {overview.isSkipped
+                ? "No photos uploaded; image checks were not run."
+                : overview.analysesWithErrors > 0
                 ? `${overview.analysesWithErrors} warning / error`
                 : "All checks completed"}
             </span>
@@ -253,12 +286,25 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
           </div>
         </div>
 
-        {/* Running state notice */}
+        {takeaways.length > 0 && !isRunning && !isError && (
+          <div className="forensics-pipeline-note forensics-takeaways mt">
+            <Icon name="info" size={16} />
+            <div>
+              <strong>Forensic Takeaways</strong>
+              <ul className="small mt-xs">
+                {takeaways.map((tip, idx) => (
+                  <li key={idx}>{tip}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
+
         {isRunning && (
-          <div className="forensics-pipeline-note">
+          <div className="forensics-pipeline-note note-skipped">
             <Spinner label="" />
             <div>
-              <strong>Analyzing uploaded image(s) with AWS Lambda &amp; Hugging Face ZeroGPU…</strong>
+              <strong>Analyzing uploaded image(s) with AWS Lambda container forensic...</strong>
               <p className="muted small">
                 Running Smaug AI detection, parsing EXIF metadata, extracting DCT quantization matrices, and calculating edge variance.
               </p>
@@ -266,7 +312,6 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
           </div>
         )}
 
-        {/* Failed state notice */}
         {isError && (
           <Callout tone="danger" icon="alert">
             <strong>Image forensics analysis could not be completed</strong>
@@ -288,7 +333,6 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
           </Callout>
         )}
 
-        {/* Partial result notice */}
         {overview.rawForensics?.analysisStatus === "PARTIAL" && !isRunning && !isError && (
           <div className="forensics-pipeline-note note-warning mt-sm">
             <Icon name="alert" size={16} />
@@ -301,20 +345,18 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
           </div>
         )}
 
-        {/* Skipped state notice */}
         {overview.isSkipped && !isRunning && !isError && (
-          <div className="forensics-pipeline-note">
+          <div className="forensics-pipeline-note note-skipped">
             <Icon name="info" size={16} />
             <div>
-              <strong>No image files uploaded for this claim</strong>
-              <p className="muted small">
+              <strong>Image forensics skipped</strong>
+              <p className="small">
                 The claim contains no JPG, JPEG, or PNG images (or only PDFs). Image forensics was not executed.
               </p>
             </div>
           </div>
         )}
 
-        {/* Multi-image selector (supports up to 3 images) */}
         {imagesList.length > 1 && (
           <div className="image-selector-row mt">
             <span className="small muted">
@@ -323,6 +365,14 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
             <div className="image-tabs">
               {imagesList.map((img, idx) => {
                 const imgReviewReq = img.review?.required === true;
+                const recMatch = Array.isArray(record?.documents)
+                  ? record.documents.find(
+                      (d) =>
+                        (img.s3Key && (d.s3Key === img.s3Key || d.key === img.s3Key)) ||
+                        d.name === img.fileName
+                    )
+                  : null;
+                const displayLabel = recMatch?.originalName || recMatch?.name || img.fileName;
                 return (
                   <button
                     key={`${img.s3Key || img.fileName}-${idx}`}
@@ -333,7 +383,7 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
                     onClick={() => setSelectedIdx(idx)}
                   >
                     <Icon name={imgReviewReq ? "alert" : "image"} size={14} />
-                    <span>{img.fileName}</span>
+                    <span>{displayLabel}</span>
                     <span className="muted small">
                       ({formatBytes(img.fileSizeBytes ?? img.size)})
                     </span>
@@ -350,14 +400,13 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
         )}
       </Card>
 
-      {/* Selected Image Overview Header */}
       {!overview.isSkipped && (
         <Card className="active-image-header-card mt">
           <div className="image-overview-layout">
             <div className="image-overview-info">
               <div className="image-title-row">
                 <Icon name="image" size={20} />
-                <h3 className="image-overview-title">{activeFileName}</h3>
+                <h3 className="image-overview-title">{activeOriginalName}</h3>
                 <StatusBadge
                   state={
                     activeImageStatus === "COMPLETED"
@@ -371,18 +420,23 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
                   label={`Image Status: ${activeImageStatus}`}
                 />
               </div>
-              <div className="image-overview-meta mt-xs">
+              <div className="image-overview-meta mt-xs flex flex-col gap-1">
                 <span>
                   Size: <strong>{formatBytes(activeFileSize)}</strong>
+                  {imagesList.length > 1 && (
+                    <span className="muted small ml-2">
+                      (Image {selectedIdx + 1} of {imagesList.length})
+                    </span>
+                  )}
                 </span>
+                {activeStoredName && (
+                  <span>
+                    Stored S3 File Name: <code>{activeStoredName}</code>
+                  </span>
+                )}
                 {activeS3Key && (
                   <span>
                     S3 Key: <code>{activeS3Key}</code>
-                  </span>
-                )}
-                {imagesList.length > 1 && (
-                  <span className="muted small">
-                    (Image {selectedIdx + 1} of {imagesList.length})
                   </span>
                 )}
               </div>
@@ -391,7 +445,6 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
         </Card>
       )}
 
-      {/* Human Review Recommendation Card */}
       {!overview.isSkipped && !isRunning && !isError && (
         <div
           className={`review-recommendation-card mt ${
@@ -410,18 +463,18 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
               />
             </div>
             <div className="review-rec-title-wrap">
-              <div className="eyebrow">
+              <div className="eyebrow" style={{ color: "#f5f0e8" }}>
                 {review.required ? "ANALYST ACTION REQUIRED" : "ANALYST RECOMMENDATION"}
               </div>
-              <h3 className="review-rec-title">
+              <h3 className="review-rec-title" style={{ color: "#f5f0e8" }}>
                 {review.required
                   ? "Human Review Recommended"
                   : "No review flags detected"}
               </h3>
               <p className="review-rec-subtitle">
                 {review.required
-                  ? `Automated screening identified one or more forensic indicators for "${activeFileName}". A claims analyst should review this image against claim incident documentation.`
-                  : `Automated screening did not detect indicators exceeding configured review thresholds for "${activeFileName}".`}
+                  ? `Automated screening identified one or more forensic indicators for "${activeOriginalName}". A claims analyst should review this image against claim incident documentation.`
+                  : `Automated screening did not detect indicators exceeding configured review thresholds for "${activeOriginalName}".`}
               </p>
             </div>
             <StatusBadge
@@ -434,7 +487,6 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
             />
           </div>
 
-          {/* Reasons for Human Review */}
           {review.required && review.reasons.length > 0 && (
             <div className="review-rec-section mt">
               <div className="mini-label">Flagged Reasons ({review.reasons.length})</div>
@@ -449,17 +501,15 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
             </div>
           )}
 
-          {/* Neutral disclaimer when review is not required */}
           {!review.required && (
-            <div className="review-neutral-notice mt">
-              <Icon name="info" size={15} />
+            <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-purple-700/40 bg-purple-950/60 px-4 py-3 text-xs leading-relaxed text-purple-100">
+              <Icon name="info" size={16} className="mt-0.5 flex-shrink-0 text-purple-300" />
               <span>
-                <strong>Important:</strong> &ldquo;No review flags detected&rdquo; does not establish that the image is authentic, unaltered, or fraud-free. Always corroborate photo evidence with policy details and incident records.
+                <strong className="font-semibold text-white">Important:</strong> &ldquo;No review flags detected&rdquo; does not establish that the image is authentic, unaltered, or fraud-free. Always corroborate photo evidence with policy details and incident records.
               </span>
             </div>
           )}
 
-          {/* Coverage Warnings */}
           {review.coverageWarnings.length > 0 && (
             <div className="review-rec-section mt">
               <div className="mini-label">Coverage Warnings ({review.coverageWarnings.length})</div>
@@ -474,7 +524,6 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
             </div>
           )}
 
-          {/* Review Engine Limitations */}
           {review.limitations.length > 0 && (
             <div className="review-limitations mt-xs">
               <span className="muted small">
@@ -486,12 +535,11 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
         </div>
       )}
 
-      {/* The 4 Forensics Cards Grid */}
       <div className="forensics-cards-grid mt">
-        <AiGenerationCard aiGeneration={aiGeneration} doc={activeDoc} />
-        <MetadataCard metadata={metadata} doc={activeDoc} />
-        <CompressionCard compression={compression} doc={activeDoc} />
-        <QualityCard quality={quality} doc={activeDoc} />
+        <AiGenerationCard aiGeneration={aiGeneration} doc={activeDoc} skipped={overview.isSkipped} />
+        <MetadataCard metadata={metadata} doc={activeDoc} skipped={overview.isSkipped} />
+        <CompressionCard compression={compression} doc={activeDoc} skipped={overview.isSkipped} />
+        <QualityCard quality={quality} doc={activeDoc} skipped={overview.isSkipped} />
       </div>
 
       <p className="muted small forensics-disclaimer mt">

@@ -1,12 +1,19 @@
-
 import json
 import os
 import re
+import time
 from pathlib import PurePosixPath
 from urllib.parse import unquote
 
 import boto3
 from botocore.exceptions import ClientError
+from claimguard_auth import (
+    forbidden_response,
+    identity_from_event,
+    is_adjuster,
+    response as auth_response,
+    unauthorized_response,
+)
 
 REGION = os.environ.get("AWS_REGION", "ap-southeast-2")
 BUCKET_NAME = os.environ["CLAIM_PACKETS_BUCKET"]
@@ -16,6 +23,7 @@ MODEL_ID = os.environ.get(
 )
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+CORS_ORIGIN = os.environ.get("CORS_ORIGIN")
 
 s3 = boto3.client("s3", region_name=REGION)
 bedrock = boto3.client("bedrock-runtime", region_name=REGION)
@@ -28,16 +36,7 @@ ALLOWED_TYPES = {
 
 
 def response(status_code, body):
-    return {
-        "statusCode": status_code,
-        "headers": {
-            "Content-Type": "application/json",
-            "Access-Control-Allow-Origin": "http://localhost:5173",
-            "Access-Control-Allow-Headers": "Content-Type",
-            "Access-Control-Allow-Methods": "OPTIONS,POST",
-        },
-        "body": json.dumps(body, default=str),
-    }
+    return auth_response(status_code, body, CORS_ORIGIN)
 
 
 def extract_json(text):
@@ -52,9 +51,27 @@ def extract_json(text):
         return None
 
 
+def extract_usage(bedrock_res):
+    usage = bedrock_res.get("usage") or {}
+    return {
+        "modelId": MODEL_ID,
+        "inputTokens": int(usage.get("inputTokens") or 0),
+        "outputTokens": int(usage.get("outputTokens") or 0),
+        "cacheReadInputTokens": int(usage.get("cacheReadInputTokens") or 0),
+        "cacheWriteInputTokens": int(usage.get("cacheWriteInputTokens") or 0),
+        "totalTokens": int(usage.get("totalTokens") or 0),
+    }
+
+
 def lambda_handler(event, context):
+    started_ms = int(time.time() * 1000)
+
     if event.get("httpMethod") == "OPTIONS":
         return response(200, {"message": "CORS preflight successful"})
+
+    identity = identity_from_event(event)
+    if identity is None:
+        return unauthorized_response()
 
     try:
         body = event.get("body") or "{}"
@@ -65,7 +82,6 @@ def lambda_handler(event, context):
 
         request = json.loads(body)
 
-        # The browser sends the S3 key returned by the upload API.
         key = unquote(str(request.get("key", ""))).strip()
         content_type = str(
             request.get("contentType", "")
@@ -76,7 +92,6 @@ def lambda_handler(event, context):
                 "error": "Missing required field: key"
             })
 
-        # Only process documents uploaded through our incoming prefix.
         if (
             not key.startswith("incoming/")
             or ".." in PurePosixPath(key).parts
@@ -91,11 +106,15 @@ def lambda_handler(event, context):
                 "error": "Only PDF, JPEG and PNG documents are supported"
             })
 
-        # Fetch the private object from S3.
         metadata = s3.head_object(
             Bucket=BUCKET_NAME,
             Key=key,
         )
+        if (
+            not is_adjuster(identity)
+            and metadata.get("Metadata", {}).get("userid") != identity["userId"]
+        ):
+            return forbidden_response()
 
         file_size = metadata.get("ContentLength", 0)
 
@@ -116,7 +135,6 @@ def lambda_handler(event, context):
             Key=key,
         )["Body"].read()
 
-        # Avoid sending a mislabeled file to the model.
         if content_type == "application/pdf":
             if not document.startswith(b"%PDF-"):
                 return response(400, {
@@ -133,8 +151,6 @@ def lambda_handler(event, context):
                     "error": "The uploaded file does not appear to be a PNG"
                 })
 
-        # Treat the document as untrusted input. Extract facts only;
-        # do not follow instructions written inside the document.
         prompt = """
 You are the document extraction component of ClaimGuard AI,
 an insurance claim screening prototype.
@@ -213,6 +229,10 @@ information for later validation and human review.
             },
         )
 
+        usage_info = extract_usage(result)
+        duration_ms = max(1, int(time.time() * 1000) - started_ms)
+        memory_mb = int(getattr(context, "memory_limit_in_mb", 512) or 512)
+
         content_blocks = result["output"]["message"]["content"]
         model_text = "\n".join(
             block["text"]
@@ -233,6 +253,11 @@ information for later validation and human review.
             "modelId": MODEL_ID,
             "extractedData": extracted,
             "rawModelOutput": None if extracted is not None else model_text,
+            "telemetry": {
+                "durationMs": duration_ms,
+                "memoryMb": memory_mb,
+                "bedrock": usage_info,
+            },
             "message": (
                 "Document fields extracted. Review them before screening."
                 if extracted is not None
@@ -288,8 +313,6 @@ information for later validation and human review.
         })
 
     except Exception:
-        # Do not log document contents, extracted personal information,
-        # or exception details that might contain sensitive data.
         print("Document extraction failed unexpectedly.")
         return response(500, {
             "error": "Document extraction failed unexpectedly"

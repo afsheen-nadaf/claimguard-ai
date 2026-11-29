@@ -1,6 +1,81 @@
-
 import { ENDPOINTS, UPLOAD_RULES } from "./config.js";
-import { ApiError, postJson, putToPresignedUrl } from "./client.js";
+import { ApiError, getJson, postJson, putToPresignedUrl } from "./client.js";
+
+export function fetchClaimHistory(limit = 50, cursor = null, claimId = null) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (cursor) params.set("cursor", cursor);
+  if (claimId) params.set("claimId", claimId);
+  return getJson(`${ENDPOINTS.fetchHistory}?${params.toString()}`);
+}
+
+export function persistScreeningResult(claimId, checkKey, checkResult) {
+  return postJson(ENDPOINTS.saveResults, { claimId, checkKey, checkResult });
+}
+
+export function fetchDocumentViewUrl(claimId, key) {
+  const params = new URLSearchParams({ claimId, key });
+  const baseUrl = ENDPOINTS.fetchHistory.replace(/\/claims\/history$/, "/claims/document-url");
+  return getJson(`${baseUrl}?${params.toString()}`);
+}
+// ---------------------------------------------------------------------------
+// Backend pipeline (Step Functions). Used when VITE_USE_PIPELINE=true.
+// ---------------------------------------------------------------------------
+
+export function submitClaim(claimId, claim, documents = []) {
+  return postJson(ENDPOINTS.submit, {
+    claimId,
+    claimantName: claim.claimantName || "",
+    policyNumber: claim.policyNumber,
+    claimType: claim.claimType,
+    incidentDate: claim.incidentDate,
+    location: claim.location || "",
+    claimAmountINR: claim.claimAmountINR,
+    description: claim.description || claim.incidentDescription || "",
+    documents: documents
+      .filter((doc) => doc.s3Key || doc.key)
+      .map((doc) => {
+        const key = doc.s3Key || doc.key;
+        const s3Basename = key.split("/").pop();
+        const explicitOriginal =
+          doc.originalName ||
+          doc.fileName ||
+          (doc.name && doc.name !== s3Basename ? doc.name : "");
+        return {
+          key,
+          contentType: doc.type || doc.contentType || "",
+          name: explicitOriginal || doc.name || s3Basename,
+          ...(explicitOriginal && explicitOriginal !== s3Basename
+            ? { originalName: explicitOriginal }
+            : {}),
+          ...(doc.extractedData && typeof doc.extractedData === "object"
+            ? { extractedData: doc.extractedData }
+            : {}),
+        };
+      }),
+  });
+}
+
+export function fetchClaimStatus(claimId) {
+  return getJson(`${ENDPOINTS.status}?${new URLSearchParams({ claimId })}`);
+}
+
+// Polls until the pipeline leaves RUNNING. Returns the final status object.
+export async function waitForPipeline(
+  claimId,
+  { intervalMs = 3000, timeoutMs = 600000 } = {}
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const status = await fetchClaimStatus(claimId);
+    if (status.status !== "RUNNING") return status;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error("Timed out waiting for screening to finish.");
+}
+
+// ---------------------------------------------------------------------------
+// Uploads and the original per-check endpoints (browser-driven flow)
+// ---------------------------------------------------------------------------
 
 export function resolveContentType(file) {
   const extension = (file.name.split(".").pop() || "").toLowerCase();
@@ -8,8 +83,6 @@ export function resolveContentType(file) {
   return file.type || UPLOAD_RULES.extensionToType[extension] || null;
 }
 
-// Request a presigned URL, upload directly to S3,
-// and return the S3 object key.
 export async function uploadDocument(file, onProgress, claimId) {
   const contentType = resolveContentType(file);
 
@@ -19,17 +92,17 @@ export async function uploadDocument(file, onProgress, claimId) {
     });
   }
 
-  const payload = {
+  const presignBody = {
     filename: file.name,
     contentType,
     fileSize: file.size,
   };
 
   if (claimId) {
-    payload.claimId = claimId;
+    presignBody.claimId = claimId;
   }
 
-  const presign = await postJson(ENDPOINTS.presign, payload);
+  const presign = await postJson(ENDPOINTS.presign, presignBody);
 
   if (!presign.uploadUrl || !presign.key) {
     throw new ApiError(
@@ -45,12 +118,14 @@ export async function uploadDocument(file, onProgress, claimId) {
     presign.uploadUrl,
     file,
     contentType,
-    onProgress
+    onProgress,
+    presign.requiredHeaders || {}
   );
 
   return {
     key: presign.key,
     filename: file.name,
+    originalName: file.name,
     contentType,
     fileSize: file.size,
   };
@@ -58,9 +133,11 @@ export async function uploadDocument(file, onProgress, claimId) {
 
 export function validatePolicy(claim) {
   return postJson(ENDPOINTS.validate, {
+    claimantName: claim.claimantName || "",
     policyNumber: claim.policyNumber,
     claimType: claim.claimType,
     incidentDate: claim.incidentDate,
+    location: claim.location || "",
     claimAmountINR: claim.claimAmountINR,
   });
 }
@@ -76,8 +153,11 @@ export function checkDuplicate(claimId, claim, documents = []) {
 
   return postJson(ENDPOINTS.duplicate, {
     claimId,
+    claimantName: claim.claimantName || "",
     policyNumber: claim.policyNumber,
+    claimType: claim.claimType,
     incidentDate: claim.incidentDate,
+    location: claim.location || "",
     claimAmountINR: claim.claimAmountINR,
     imageKeys,
   });
@@ -90,9 +170,6 @@ export function checkOutlier(claim) {
   });
 }
 
-// Analyze uploaded claim images using the AWS Lambda image-forensics service.
-// Extracts S3 keys, filters out PDFs, bounds to maximum 3 images, and avoids calling
-// the endpoint if no images are present.
 export function analyzeClaimImages(claimId, documents = []) {
   const imageKeys = documents
     .filter((document) => {
@@ -120,7 +197,7 @@ export function analyzeClaimImages(claimId, documents = []) {
     });
   }
 
-  const boundedKeys = imageKeys.slice(0, 3);
+  const boundedKeys = imageKeys.slice(0, UPLOAD_RULES.maxImages);
 
   return postJson(ENDPOINTS.analyzeImage, {
     claimId,
@@ -128,35 +205,23 @@ export function analyzeClaimImages(claimId, documents = []) {
   });
 }
 
-// Validate evidence relevance using Amazon Bedrock Converse API.
-// Accepts both image and PDF document evidence, bounded to maximum 3 items.
-export function validateEvidenceRelevance(claimId, claim = {}, documents = []) {
-  const evidenceItems = documents
-    .filter((doc) => {
-      const ext = (doc.name?.split(".").pop() || "").toLowerCase();
-      const type = doc.type || "";
-      return (
-        ["image/jpeg", "image/png", "application/pdf"].includes(type) ||
-        ["jpg", "jpeg", "png", "pdf"].includes(ext)
-      );
-    })
-    .map((doc) => {
-      const ext = (doc.name?.split(".").pop() || "").toLowerCase();
-      let contentType = doc.type;
-      if (!contentType) {
-        if (["jpg", "jpeg"].includes(ext)) contentType = "image/jpeg";
-        else if (ext === "png") contentType = "image/png";
-        else if (ext === "pdf") contentType = "application/pdf";
-      }
-      return {
-        key: doc.s3Key,
-        contentType,
-        fileName: doc.name,
-      };
-    })
-    .filter((item) => item.key);
+export function extractDocument(key, contentType) {
+  return postJson(ENDPOINTS.extractDocument, {
+    key,
+    contentType,
+  });
+}
 
-  if (evidenceItems.length === 0) {
+export function validateEvidence(claimId, claim, documents = []) {
+  const evidence = documents
+    .filter((doc) => doc.s3Key)
+    .slice(0, 2)
+    .map((doc) => ({
+      key: doc.s3Key,
+      contentType: doc.type || doc.contentType || "application/octet-stream",
+    }));
+
+  if (evidence.length === 0) {
     return Promise.resolve({
       skipped: true,
       reason: "NO_EVIDENCE",
@@ -165,19 +230,14 @@ export function validateEvidenceRelevance(claimId, claim = {}, documents = []) {
       overallVerdict: "UNCERTAIN",
       requiresReview: false,
       evidenceResults: [],
-      message: "No images or PDF documents were submitted for evidence relevance analysis.",
+      message: "No uploaded evidence was available for relevance validation.",
     });
   }
 
-  const boundedItems = evidenceItems.slice(0, 3);
-
   return postJson(ENDPOINTS.validateEvidence, {
     claimId,
-    claimType: claim.claimType || "Auto",
-    incidentDescription:
-      claim.incidentDescription ||
-      claim.description ||
-      "Insurance claim submission evidence",
-    evidence: boundedItems,
+    claimType: claim.claimType,
+    incidentDescription: claim.description || claim.incidentDescription || "",
+    evidence,
   });
 }

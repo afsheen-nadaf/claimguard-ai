@@ -2,7 +2,7 @@ import { useState } from "react";
 import Icon from "../../Icon";
 import { Callout, KeyValueList, StatusBadge } from "../../ui";
 
-export default function AiGenerationCard({ aiGeneration, doc }) {
+export default function AiGenerationCard({ aiGeneration, doc, skipped = false }) {
   const [expanded, setExpanded] = useState(true);
 
   const isCompleted = Boolean(aiGeneration?.isCompleted && aiGeneration.score != null);
@@ -52,10 +52,6 @@ export default function AiGenerationCard({ aiGeneration, doc }) {
           label: "Review threshold",
           value: "0.50 (50.00% signal strength triggers human review flag)",
         },
-        {
-          label: "Hosting environment",
-          value: "Hugging Face ZeroGPU · Zero-shot Smaug Detector",
-        },
       ]
     : [];
 
@@ -68,14 +64,15 @@ export default function AiGenerationCard({ aiGeneration, doc }) {
         <div className="card-title-wrap">
           <h3 className="card-title">1. AI-Generation Screening (Smaug)</h3>
           <p className="card-description">
-            Deep-learning screening for synthetic AI-generated imagery hosted on Hugging Face ZeroGPU (<code>{modelName}</code>).
-          </p>
+Deep-learning screening for synthetic AI-generated imagery using abacusai/Smaug-AI-Image-Detector executed locally inside the AWS Lambda container          </p>
         </div>
         <div className="card-header-actions">
           <StatusBadge
-            state={isError ? "error" : isCompleted ? (percentage >= 50 ? "review" : "pass") : "idle"}
+            state={skipped ? "skipped" : isError ? "error" : isCompleted ? (percentage >= 50 ? "review" : "pass") : "idle"}
             label={
-              isError
+              skipped
+                ? "Skipped"
+                : isError
                 ? "Analyzer error"
                 : isCompleted
                 ? percentage >= 50
@@ -104,7 +101,7 @@ export default function AiGenerationCard({ aiGeneration, doc }) {
             <strong>AI-generation detector error</strong>
             <p>
               {aiGeneration.error ||
-                "The Smaug AI detector encountered an issue analyzing this image. The Hugging Face Space may be temporarily unreachable or warming up."}
+                "The Smaug AI detector encountered an issue analyzing this image. The local model runtime in the Lambda container may be starting up or temporarily unavailable."}
             </p>
             <p className="muted small mt">
               <strong>Note:</strong> A screening score is not available. To avoid false assurance, the score is not assumed to be 0%. Other forensic checks remain available below.
@@ -181,7 +178,7 @@ export default function AiGenerationCard({ aiGeneration, doc }) {
               </div>
             </div>
 
-            <div className="ai-signal-notice mt-xs">
+            <div className="ai-signal-notice mt-xs" style={{ maxWidth: '100%', wordWrap: 'break-word' }}>
               <Icon name="info" size={14} />
               <span>
                 A higher score indicates a stronger AI-generation signal from Smaug. This metric reflects model feature alignment, <strong>not</strong> a calibrated mathematical probability.
@@ -195,7 +192,7 @@ export default function AiGenerationCard({ aiGeneration, doc }) {
               <KeyValueList items={items} />
 
               {/* Model limitations callout */}
-              <div className="ai-limitations-box mt">
+              <div className="ai-limitations-box mt" style={{ maxWidth: '100%', overflow: 'hidden' }}>
                 <Callout
                   tone={percentage >= 50 ? "warning" : "info"}
                   icon={percentage >= 50 ? "alert" : "shield"}

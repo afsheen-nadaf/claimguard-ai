@@ -1,7 +1,6 @@
-
 import { useCallback, useRef, useState } from "react";
-import { UPLOAD_RULES } from "../api/config";
-import { uploadDocument } from "../api/claims";
+import { CLAIM_TYPES, UPLOAD_RULES } from "../api/config";
+import { extractDocument, uploadDocument } from "../api/claims";
 import {
   EMPTY_FORM,
   newClaimId,
@@ -12,24 +11,132 @@ import { formatBytes } from "../lib/format";
 
 let fileCounter = 0;
 
-// Holds the in-progress claim so the user can move between steps
-// without losing what they typed or selected.
+function withWorkflowStep(current, step) {
+  return typeof current === "number"
+    ? { step, entryMode: null }
+    : { ...current, step };
+}
+
+const EXTRACTION_FIELD_MAP = {
+  claimantName: "claimantName",
+  policyNumber: "policyNumber",
+  claimType: "claimType",
+  incidentDate: "incidentDate",
+  claimAmountINR: "amount",
+  incidentLocation: "location",
+  incidentDescription: "description",
+};
+
+const CLAIM_TYPE_SYNONYMS = {
+  motor: "Auto",
+  vehicle: "Auto",
+  car: "Auto",
+  two_wheeler: "Auto",
+  bike: "Auto",
+  house: "Property",
+  home: "Property",
+  fire: "Property",
+  medical: "Health",
+  mediclaim: "Health",
+  hospital: "Health",
+  trip: "Travel",
+  flight: "Travel",
+  abroad: "Travel",
+};
+
+function normalizeClaimType(value) {
+  if (!value || typeof value !== "string") return null;
+  const lower = value.trim().toLowerCase();
+
+  const direct = CLAIM_TYPES.find(
+    (t) => t.toLowerCase() === lower || lower.includes(t.toLowerCase())
+  );
+  if (direct) return direct;
+
+  for (const [synonym, canonical] of Object.entries(CLAIM_TYPE_SYNONYMS)) {
+    if (lower.includes(synonym)) {
+      return canonical;
+    }
+  }
+
+  return null;
+}
+
+function buildExtractionPatch(extractedData, currentForm) {
+  if (!extractedData || typeof extractedData !== "object") {
+    return { patch: {}, filledFields: [], skippedFields: [] };
+  }
+
+  const patch = {};
+  const filledFields = [];
+  const skippedFields = [];
+
+  for (const [extractKey, formKey] of Object.entries(EXTRACTION_FIELD_MAP)) {
+    const rawValue = extractedData[extractKey];
+    if (rawValue === null || rawValue === undefined || rawValue === "") continue;
+
+    if (currentForm[formKey] && String(currentForm[formKey]).trim() !== "") {
+      skippedFields.push(formKey);
+      continue;
+    }
+
+    if (extractKey === "claimType") {
+      const normalized = normalizeClaimType(rawValue);
+      if (normalized) {
+        patch[formKey] = normalized;
+        filledFields.push(formKey);
+      }
+    } else if (extractKey === "claimAmountINR") {
+      const n = Number(rawValue);
+      if (Number.isFinite(n) && n > 0) {
+        patch[formKey] = String(n);
+        filledFields.push(formKey);
+      }
+    } else if (extractKey === "incidentDate") {
+      const dateStr = String(rawValue).trim().slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        patch[formKey] = dateStr;
+        filledFields.push(formKey);
+      }
+    } else {
+      const strValue = String(rawValue).trim();
+      if (strValue) {
+        patch[formKey] = strValue;
+        filledFields.push(formKey);
+      }
+    }
+  }
+
+  return { patch, filledFields, skippedFields };
+}
+
 export function useClaimDraft() {
-  const [step, setStep] = useState(1);
-  const [form, setForm] = useState(EMPTY_FORM);
+  const [workflow, setWorkflow] = useState(1);
+  const step = typeof workflow === "number" ? workflow : workflow.step;
+  const entryMode = typeof workflow === "number" ? null : workflow.entryMode;
+  const setStep = (nextStep) => setWorkflow((current) => withWorkflowStep(current, nextStep));
+  const setEntryMode = (nextEntryMode) => {
+    setWorkflow((current) => typeof current === "number"
+      ? { step: 1, entryMode: nextEntryMode }
+      : { ...current, step: 1, entryMode: nextEntryMode });
+  };
+  const [form, setForm] = useState({ ...EMPTY_FORM, claimantName: "" });
   const [touched, setTouched] = useState({});
   const [attempted, setAttempted] = useState(false);
 
-  // Each file can now also contain:
-  // s3Key, contentType
   const [files, setFiles] = useState([]);
-
   const [fileMessages, setFileMessages] = useState([]);
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [prefilledFields, setPrefilledFields] = useState({});
 
-  const submittingRef = useRef(false);
   const claimIdRef = useRef(null);
+
+  const ensureClaimId = useCallback(() => {
+    if (!claimIdRef.current) {
+      claimIdRef.current = newClaimId();
+    }
+    return claimIdRef.current;
+  }, []);
 
   const setField = useCallback(
     (key, value) => {
@@ -51,12 +158,109 @@ export function useClaimDraft() {
     []
   );
 
-  
+  const patchFile = useCallback((id, patch) => {
+    setFiles((cur) =>
+      cur.map((file) =>
+        file.id === id
+          ? { ...file, ...patch }
+          : file
+      )
+    );
+  }, []);
+
+  const uploadAndExtract = useCallback(
+    async (entry, claimId) => {
+      try {
+        const uploaded = await uploadDocument(
+          entry.file,
+          (progress) => patchFile(entry.id, { progress }),
+          claimId
+        );
+
+        patchFile(entry.id, {
+          status: "done",
+          progress: 1,
+          s3Key: uploaded.key,
+          originalName: entry.file.name,
+          contentType: uploaded.contentType,
+        });
+
+        if (entry.category === "image") {
+          patchFile(entry.id, { extractionStatus: "not_applicable" });
+          return;
+        }
+
+        patchFile(entry.id, { extractionStatus: "extracting" });
+
+        try {
+          const result = await extractDocument(
+            uploaded.key,
+            uploaded.contentType
+          );
+
+          const extractedData =
+            result && result.extractedData ? result.extractedData : null;
+
+          if (extractedData) {
+            setForm((cur) => {
+              const { patch, filledFields, skippedFields } = buildExtractionPatch(
+                extractedData,
+                cur
+              );
+
+              if (filledFields.length > 0) {
+                setPrefilledFields((prev) => {
+                  const next = { ...prev };
+                  for (const field of filledFields) {
+                    if (!next[field]) {
+                      next[field] = entry.file.name;
+                    }
+                  }
+                  return next;
+                });
+              }
+
+              patchFile(entry.id, {
+                extractionStatus: "extracted",
+                extractedData,
+                extractedFields: filledFields,
+                skippedFields,
+              });
+
+              return { ...cur, ...patch };
+            });
+          } else {
+            patchFile(entry.id, {
+              extractionStatus: "extracted",
+              extractedData: null,
+              extractedFields: [],
+              skippedFields: [],
+            });
+          }
+        } catch (extractError) {
+          patchFile(entry.id, {
+            extractionStatus: "failed",
+            extractionError:
+              extractError.message ||
+              "Field extraction could not be completed.",
+          });
+        }
+      } catch (uploadError) {
+        patchFile(entry.id, {
+          status: "error",
+          error: uploadError.message || "Upload failed.",
+        });
+      }
+    },
+    [patchFile]
+  );
+
   const addFiles = useCallback(
-    (fileList) => {
+    (fileList, category = "document") => {
       const incoming = Array.from(fileList || []);
       const accepted = [];
       const messages = [];
+      const isImageCategory = category === "image";
 
       const isImageFile = (file) => {
         const ext = "." + (file.name.split(".").pop() || "").toLowerCase();
@@ -67,7 +271,7 @@ export function useClaimDraft() {
       };
 
       const existingImageCount = files.filter(
-        (entry) => isImageFile(entry.file)
+        (entry) => entry.category === "image"
       ).length;
 
       let acceptedImageCount = 0;
@@ -76,11 +280,13 @@ export function useClaimDraft() {
         const ext =
           "." + (file.name.split(".").pop() || "").toLowerCase();
 
-        const typeOk =
-          UPLOAD_RULES.allowedTypes.includes(file.type) ||
-          UPLOAD_RULES.allowedExtensions.includes(ext);
-
         const isImage = isImageFile(file);
+        const typeOk = isImageCategory
+          ? isImage
+          : file.type === "application/pdf" || ext === ".pdf";
+        const allowedTypes = isImageCategory
+          ? "JPG, JPEG or PNG images"
+          : "PDF documents";
 
         const same = (entry) =>
           entry.file.name === file.name &&
@@ -90,43 +296,55 @@ export function useClaimDraft() {
         if (!typeOk) {
           messages.push({
             tone: "error",
-            text: `${file.name}: only PDF, JPG, JPEG or PNG files are accepted.`,
+            category,
+            text: `${file.name}: select ${allowedTypes}.`,
           });
         } else if (file.size === 0) {
           messages.push({
             tone: "error",
+            category,
             text: `${file.name}: the file is empty.`,
           });
         } else if (file.size > UPLOAD_RULES.maxBytes) {
           messages.push({
             tone: "error",
+            category,
             text: `${file.name} (${formatBytes(file.size)}): exceeds the 10 MB limit.`,
           });
         } else if (files.some(same) || accepted.some(same)) {
           messages.push({
             tone: "error",
+            category,
             text: `${file.name}: already added.`,
           });
         } else if (
-          isImage &&
-          existingImageCount + acceptedImageCount >= 3
+          isImageCategory &&
+          existingImageCount + acceptedImageCount >= UPLOAD_RULES.maxImages
         ) {
           messages.push({
             tone: "error",
-            text: `${file.name}: a maximum of 3 images is allowed per claim.`,
+            category,
+            text: `${file.name}: a maximum of ${UPLOAD_RULES.maxImages} images is allowed per claim.`,
           });
         } else {
           accepted.push({
             id: `f${++fileCounter}`,
             file,
-            status: "ready",
+            originalName: file.name,
+            category,
+            status: "uploading",
             progress: 0,
             error: null,
             s3Key: null,
             contentType: null,
+            extractionStatus: isImageCategory ? "not_applicable" : "pending",
+            extractionError: null,
+            extractedData: null,
+            extractedFields: [],
+            skippedFields: [],
           });
 
-          if (isImage) {
+          if (isImageCategory) {
             acceptedImageCount++;
           }
         }
@@ -134,166 +352,144 @@ export function useClaimDraft() {
 
       if (accepted.length) {
         setFiles((cur) => [...cur, ...accepted]);
-
-        messages.push({
-          tone: "success",
-          text: `${accepted.length} file${accepted.length === 1 ? "" : "s"} added. Documents upload when you submit the claim.`,
-        });
+        const claimId = ensureClaimId();
+        for (const entry of accepted) {
+          uploadAndExtract(entry, claimId);
+        }
       }
 
-      setFileMessages(messages);
+      setFileMessages((currentMessages) => [
+        ...currentMessages.filter((message) => message.category !== category),
+        ...messages,
+      ]);
     },
-    [files]
+    [files, ensureClaimId, uploadAndExtract]
   );
 
   const removeFile = useCallback((id) => {
-    setFiles((cur) => cur.filter((file) => file.id !== id));
+    setFiles((cur) => {
+      const removed = cur.find((file) => file.id === id);
+      if (removed) {
+        const removedName = removed.originalName || removed.file.name;
+        setPrefilledFields((prev) => {
+          const next = {};
+          for (const [field, fileName] of Object.entries(prev)) {
+            if (fileName !== removedName) {
+              next[field] = fileName;
+            }
+          }
+          return next;
+        });
+      }
+      return cur.filter((file) => file.id !== id);
+    });
     setFileMessages([]);
   }, []);
 
-  const patchFile = (id, patch) => {
-    setFiles((cur) =>
-      cur.map((file) =>
-        file.id === id
-          ? { ...file, ...patch }
-          : file
-      )
-    );
-  };
-
   const reset = useCallback(() => {
-    setStep(1);
-    setForm(EMPTY_FORM);
+    setWorkflow(1);
+    setForm({ ...EMPTY_FORM, claimantName: "" });
     setTouched({});
     setAttempted(false);
     setFiles([]);
     setFileMessages([]);
     setSubmitError("");
+    setPrefilledFields({});
     claimIdRef.current = null;
   }, []);
 
-  const errors = validateClaim(form);
+  const trimmedName = String(form.claimantName || "").trim();
+  const claimantNameError = !trimmedName
+    ? "Enter the claimant's full name."
+    : !/^[\p{L}\s]+$/u.test(trimmedName)
+      ? "Name can only contain letters and spaces (no numbers or symbols)."
+      : null;
 
-  // Upload every file that is not already uploaded.
-  // Preserve successful uploads and their S3 keys across retries.
+  const errors = {
+    ...validateClaim(form),
+    ...(claimantNameError ? { claimantName: claimantNameError } : {}),
+  };
+
   const submit = useCallback(
-    async (onReady) => {
-      if (submittingRef.current) return;
-
-      if (Object.keys(validateClaim(form)).length > 0) {
+    (onReady) => {
+      if (
+        claimantNameError ||
+        Object.keys(validateClaim(form)).length > 0
+      ) {
         setAttempted(true);
-        setStep(1);
+        setWorkflow((current) => withWorkflowStep(current, 1));
         return;
       }
 
       if (files.length === 0) {
-        setStep(2);
+        setWorkflow((current) => withWorkflowStep(current, 2));
         return;
       }
 
-      submittingRef.current = true;
-      setIsSubmitting(true);
-      setSubmitError("");
-
-      // Reuse the same claim ID when retrying.
-      if (!claimIdRef.current) {
-        claimIdRef.current = newClaimId();
-      }
-
-      const claimId = claimIdRef.current;
-
-      // Local map ensures newly uploaded S3 keys are available
-      // immediately, without waiting for React state updates.
-      const uploadedDocuments = new Map(
-        files.map((file) => [
-          file.id,
-          {
-            key: file.s3Key,
-            contentType: file.contentType,
-          },
-        ])
-      );
-
-      let failed = 0;
-
-      for (const entry of files.filter(
-        (file) => file.status !== "done"
-      )) {
-        patchFile(entry.id, {
-          status: "uploading",
-          progress: 0,
-          error: null,
-        });
-
-        try {
-          const uploaded = await uploadDocument(
-            entry.file,
-            (progress) =>
-              patchFile(entry.id, {
-                progress,
-              }),
-            claimId
-          );
-
-          // Save the returned S3 key immediately.
-          uploadedDocuments.set(entry.id, {
-            key: uploaded.key,
-            contentType: uploaded.contentType,
-          });
-
-          patchFile(entry.id, {
-            status: "done",
-            progress: 1,
-            s3Key: uploaded.key,
-            contentType: uploaded.contentType,
-          });
-        } catch (error) {
-          failed += 1;
-
-          patchFile(entry.id, {
-            status: "error",
-            error: error.message || "Upload failed.",
-          });
-        }
-      }
-
-      submittingRef.current = false;
-      setIsSubmitting(false);
-
-      if (failed > 0) {
+      const failedFiles = files.filter((f) => f.status === "error");
+      if (failedFiles.length > 0) {
         setSubmitError(
-          `${failed} document${failed === 1 ? "" : "s"} failed to upload, so no screening was run and the claim was not registered. Retry to upload only the failed files.`
+          `${failedFiles.length} supporting file${failedFiles.length === 1 ? "" : "s"} failed to upload, so no screening was run. Remove and re-add the failed file${failedFiles.length === 1 ? "" : "s"} to retry.`
         );
-
         return;
       }
 
-      // Pass the S3 object keys to the next stage.
+      const stillUploading = files.filter((f) => f.status !== "done");
+      if (stillUploading.length > 0) {
+        setSubmitError(
+          `${stillUploading.length} file${stillUploading.length === 1 ? "" : "s"} are still uploading. Please wait for uploads to finish before screening.`
+        );
+        return;
+      }
+
+      const stillExtracting = files.filter(
+        (f) => f.category === "document" && f.extractionStatus === "extracting"
+      );
+      if (stillExtracting.length > 0) {
+        setSubmitError(
+          `${stillExtracting.length} document${stillExtracting.length === 1 ? "" : "s"} are still being extracted. Please wait a moment before submitting.`
+        );
+        return;
+      }
+
+      const missingKeys = files.filter((f) => !f.s3Key);
+      if (missingKeys.length > 0) {
+        setSubmitError(
+          "One or more uploaded files are missing their storage key. Remove and re-add the affected files."
+        );
+        return;
+      }
+
+      const claimId = ensureClaimId();
+      const snapshot = toClaimSnapshot(form);
+
       onReady({
         claimId,
-
-        claim: toClaimSnapshot(form),
-
-        documents: files.map((file) => {
-          const uploaded = uploadedDocuments.get(file.id);
-
-          return {
-            name: file.file.name,
-            size: file.file.size,
-            type: uploaded?.contentType || file.file.type,
-            s3Key: uploaded?.key || file.s3Key,
-          };
-        }),
+        claim: {
+          ...snapshot,
+          claimantName: String(form.claimantName || "").trim(),
+          location: String(form.location || snapshot.location || "").trim(),
+        },
+        documents: files.map((file) => ({
+          name: file.originalName || file.file.name,
+          originalName: file.originalName || file.file.name,
+          size: file.file.size,
+          type: file.contentType || file.file.type,
+          s3Key: file.s3Key,
+          extractedData: file.extractedData ?? null,
+        })),
       });
 
       reset();
     },
-    [files, form, reset]
+    [files, form, reset, ensureClaimId, claimantNameError]
   );
 
   return {
     step,
     setStep,
+    entryMode,
+    setEntryMode,
     form,
     setField,
     touched,
@@ -307,7 +503,7 @@ export function useClaimDraft() {
     addFiles,
     removeFile,
 
-    isSubmitting,
+    prefilledFields,
     submitError,
     submit,
     reset,
