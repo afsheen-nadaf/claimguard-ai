@@ -12,9 +12,7 @@ import { getOriginalFileName, getStoredFileName } from "../lib/claimDisplay";
 
 const STORAGE_KEY = "claimguard_screenings";
 const PAGE_SIZE = 50;
-// Default to backend Step Functions pipeline unless explicitly disabled.
 const USE_PIPELINE = import.meta.env.VITE_USE_PIPELINE !== "false";
-// Everything except browser-only document & image consistency runs in the pipeline.
 const PIPELINE_KEYS = CHECK_ORDER.filter((key) => key !== "consistency");
 
 function storageKey(userId) {
@@ -47,13 +45,20 @@ function normalizeDocumentRecord(doc, fallbackDoc = null) {
   const s3Key = merged.s3Key || merged.key || "";
   const storedName = getStoredFileName({ ...merged, s3Key });
   const originalName = getOriginalFileName({ ...merged, s3Key });
+  const extractedData =
+    merged.extractedData && typeof merged.extractedData === "object"
+      ? merged.extractedData
+      : fallbackDoc?.extractedData && typeof fallbackDoc.extractedData === "object"
+        ? fallbackDoc.extractedData
+        : merged.extractedData ?? fallbackDoc?.extractedData ?? null;
+
   return {
     ...merged,
     s3Key,
     type: merged.type || merged.contentType || "",
     originalName: originalName || null,
     name: originalName || merged.name || storedName,
-    extractedData: merged.extractedData ?? fallbackDoc?.extractedData ?? null,
+    extractedData,
   };
 }
 
@@ -220,6 +225,9 @@ export function useScreenings(userId, role) {
       ? recordsByUser[userId]
       : loadFromStorage(userId)
     : [];
+  const recordsRef = useRef(records);
+  recordsRef.current = records;
+
   const setRecords = useCallback(
     (update) => {
       if (!userId) return;
@@ -446,12 +454,8 @@ export function useScreenings(userId, role) {
         }
         await refreshClaim(claimId);
         if (CHECK_ORDER.includes("consistency")) {
-          let latestDocs = documents;
-          setRecords((current) => {
-            const found = current.find((r) => r.id === claimId);
-            if (found?.documents?.length) latestDocs = found.documents;
-            return current;
-          });
+          const found = recordsRef.current.find((r) => r.id === claimId);
+          const latestDocs = found?.documents?.length ? found.documents : documents;
           await runCheck(claimId, "consistency", claim, latestDocs);
         }
       } catch (error) {
@@ -467,7 +471,7 @@ export function useScreenings(userId, role) {
         inflight.current.delete(token);
       }
     },
-    [patchCheck, refreshClaim, runCheck, setRecords]
+    [patchCheck, refreshClaim, runCheck]
   );
 
   const start = useCallback(

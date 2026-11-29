@@ -442,6 +442,16 @@ export function useClaimDraft() {
         return;
       }
 
+      const stillExtracting = files.filter(
+        (f) => f.category === "document" && f.extractionStatus === "extracting"
+      );
+      if (stillExtracting.length > 0) {
+        setSubmitError(
+          `${stillExtracting.length} document${stillExtracting.length === 1 ? "" : "s"} are still being extracted. Please wait a moment before submitting.`
+        );
+        return;
+      }
+
       const missingKeys = files.filter((f) => !f.s3Key);
       if (missingKeys.length > 0) {
         setSubmitError(
@@ -451,12 +461,14 @@ export function useClaimDraft() {
       }
 
       const claimId = ensureClaimId();
+      const snapshot = toClaimSnapshot(form);
 
       onReady({
         claimId,
         claim: {
-          ...toClaimSnapshot(form),
+          ...snapshot,
           claimantName: String(form.claimantName || "").trim(),
+          location: String(form.location || snapshot.location || "").trim(),
         },
         documents: files.map((file) => ({
           name: file.originalName || file.file.name,
@@ -464,7 +476,7 @@ export function useClaimDraft() {
           size: file.file.size,
           type: file.contentType || file.file.type,
           s3Key: file.s3Key,
-          extractedData: file.extractedData,
+          extractedData: file.extractedData ?? null,
         })),
       });
 
