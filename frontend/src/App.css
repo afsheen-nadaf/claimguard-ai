@@ -455,7 +455,14 @@ select:focus option:checked {
   font-size: 13px;
   line-height: 1.3;
 }
-.history-table .badge { gap: 3px; padding: 4px 5px; font-size: 9.5px; }
+.history-table .badge {
+  gap: 3px;
+  padding: 4px 5px;
+  font-size: 9.5px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .claim-id-content { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .claim-id-code { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .claim-id-content button { flex: 0 0 auto; }
