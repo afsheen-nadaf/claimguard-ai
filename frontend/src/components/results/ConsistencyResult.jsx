@@ -23,7 +23,8 @@ const COMPARISON_ROWS = [
 function formatFieldVal(key, val) {
   if (val === null || val === undefined || val === "") return "—";
   if (key === "claimAmountINR") {
-    const n = Number(val);
+    const cleaned = typeof val === "string" ? val.replace(/[₹,\s]/g, "") : val;
+    const n = Number(cleaned);
     return Number.isFinite(n) ? `₹${n.toLocaleString("en-IN")}` : String(val);
   }
   return String(val);
@@ -34,15 +35,16 @@ function isDifferent(key, a, b) {
     return false;
   }
   if (key === "claimAmountINR") {
-    const na = Number(a);
-    const nb = Number(b);
+    const na = Number(typeof a === "string" ? a.replace(/[₹,\s]/g, "") : a);
+    const nb = Number(typeof b === "string" ? b.replace(/[₹,\s]/g, "") : b);
     if (!Number.isFinite(na) || !Number.isFinite(nb)) return false;
     return Math.abs(na - nb) > 1;
   }
   if (key === "incidentDate") {
     return String(a).trim().slice(0, 10) !== String(b).trim().slice(0, 10);
   }
-  return String(a).trim().toLowerCase() !== String(b).trim().toLowerCase();
+  return String(a).trim().toLowerCase().replace(/\s+/g, " ") !==
+    String(b).trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 export default function ConsistencyResult({ result, status, claim = null, documents = [] }) {
@@ -94,7 +96,7 @@ export default function ConsistencyResult({ result, status, claim = null, docume
         )}
         {!isPipelinePlaceholder && (
           <p className="text-sm text-purple-300">
-            Upload at least two documents with extractable data or two or more photos to compare documents and images.
+            Upload a document with extractable data to compare against your claim, or upload multiple documents/photos to compare across evidence.
           </p>
         )}
       </Callout>
@@ -144,7 +146,7 @@ export default function ConsistencyResult({ result, status, claim = null, docume
             {isIncomplete
               ? "A full comparison was not completed, so this result is not a consistency pass."
               : result.message ||
-                "Comparable document fields and uploaded evidence photos appear consistent within this submission."}
+                "Submitted claim fields, extracted document fields, and uploaded evidence photos appear consistent within this submission."}
           </p>
         </Callout>
       ) : (
@@ -153,9 +155,9 @@ export default function ConsistencyResult({ result, status, claim = null, docume
             {flags.length} inconsistency{flags.length === 1 ? "" : "ies"} detected.
           </strong>
           <p className="text-sm text-amber-200">
-            Discrepancies were observed across documents or uploaded photos. An analyst should
-            inspect the items below before making any decision; differences can stem from extraction
-            errors, camera angles, or lighting.
+            Discrepancies were observed between submitted claim fields, documents, or uploaded
+            photos. An analyst should inspect the items below before making any decision;
+            differences can stem from extraction errors, camera angles, or lighting.
           </p>
         </Callout>
       )}

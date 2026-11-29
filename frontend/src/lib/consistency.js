@@ -1,8 +1,10 @@
-// Cross-document & cross-evidence consistency check.
+// Cross-document, claim-to-document & cross-evidence consistency check.
 //
-// 1. Compares extracted fields across multiple documents (policy number,
-//    incident date, claim amount, claim type, claimant name, claim number,
-//    and duplicate invoice numbers).
+// 1. Compares extracted document fields against submitted claim fields
+//    and across multiple extracted documents (policy number, incident date,
+//    claim amount, claim type, claimant name, claim number, and duplicate
+//    invoice numbers). Missing/empty fields are treated as unknown, never
+//    as mismatches.
 // 2. When 2+ photos are uploaded, runs a Bedrock cross-evidence photo
 //    comparison to check whether the photos appear visually consistent
 //    with each other.
@@ -13,30 +15,38 @@ import { postJson } from "../api/client.js";
 import { ENDPOINTS } from "../api/config.js";
 
 const COMPARABLE_FIELDS = [
-  { field: "policyNumber", label: "Policy number", code: "POLICY_NUMBER_MISMATCH" },
-  { field: "incidentDate", label: "Incident date", code: "DATE_MISMATCH" },
-  { field: "claimAmountINR", label: "Claim amount", code: "AMOUNT_MISMATCH" },
-  { field: "claimType", label: "Claim type", code: "CLAIM_TYPE_MISMATCH" },
-  { field: "claimantName", label: "Claimant name", code: "CLAIMANT_MISMATCH" },
-  { field: "claimNumber", label: "Claim number", code: "CLAIM_NUMBER_MISMATCH" },
+  { field: "policyNumber", claimKey: "policyNumber", label: "Policy number", code: "POLICY_NUMBER_MISMATCH" },
+  { field: "incidentDate", claimKey: "incidentDate", label: "Incident date", code: "DATE_MISMATCH" },
+  { field: "claimAmountINR", claimKey: "claimAmountINR", label: "Claim amount", code: "AMOUNT_MISMATCH" },
+  { field: "claimType", claimKey: "claimType", label: "Claim type", code: "CLAIM_TYPE_MISMATCH" },
+  { field: "claimantName", claimKey: "claimantName", label: "Claimant name", code: "CLAIMANT_MISMATCH" },
+  { field: "claimNumber", claimKey: "claimNumber", label: "Claim number", code: "CLAIM_NUMBER_MISMATCH" },
 ];
 
 const AMOUNT_TOLERANCE = 1.0;
 
+function hasMeaningfulValue(value) {
+  if (value === null || value === undefined) return false;
+  if (typeof value === "string" && value.trim() === "") return false;
+  return true;
+}
+
 function normalizeDate(value) {
-  if (!value) return null;
+  if (!hasMeaningfulValue(value)) return null;
   const str = String(value).trim().slice(0, 10);
   if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-  return String(value).trim();
+  return String(value).trim().toLowerCase();
 }
 
 function normalizeString(value) {
-  return value ? String(value).trim().toLowerCase() : null;
+  if (!hasMeaningfulValue(value)) return null;
+  return String(value).trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 function normalizeAmount(value) {
-  if (value === null || value === undefined || value === "") return null;
-  const n = Number(value);
+  if (!hasMeaningfulValue(value)) return null;
+  const cleaned = typeof value === "string" ? value.replace(/[₹,\s]/g, "") : value;
+  const n = Number(cleaned);
   return Number.isFinite(n) ? n : null;
 }
 
@@ -48,30 +58,40 @@ function valuesMatch(a, b, field) {
     return Math.abs(na - nb) <= AMOUNT_TOLERANCE;
   }
   if (field === "incidentDate") {
-    return normalizeDate(a) === normalizeDate(b);
+    const da = normalizeDate(a);
+    const db = normalizeDate(b);
+    if (!da || !db) return true;
+    return da === db;
   }
-  return normalizeString(a) === normalizeString(b);
+  const sa = normalizeString(a);
+  const sb = normalizeString(b);
+  if (!sa || !sb) return true;
+  return sa === sb;
 }
 
 function formatValue(value, field) {
-  if (value === null || value === undefined || value === "") return "—";
+  if (!hasMeaningfulValue(value)) return "—";
   if (field === "claimAmountINR") {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return String(value);
+    const n = normalizeAmount(value);
+    if (n === null) return String(value);
     return `₹${n.toLocaleString("en-IN")}`;
   }
-  return String(value);
+  return String(value).trim();
 }
 
 function isImageFile(doc) {
   const type = String(doc?.type || doc?.contentType || "").toLowerCase();
-  const names = [doc?.name, doc?.key, doc?.s3Key]
+  const names = [doc?.name, doc?.originalName, doc?.key, doc?.s3Key]
     .filter(Boolean)
     .map((name) => String(name).toLowerCase());
   return (
     ["image/jpeg", "image/jpg", "image/png"].includes(type) ||
     names.some((name) => /\.(jpe?g|png)$/.test(name))
   );
+}
+
+function getDocLabel(doc, index = 0) {
+  return doc?.originalName || doc?.name || `Document ${index + 1}`;
 }
 
 async function comparePhotosWithBedrock(claimId, claim, imageDocs) {
@@ -133,15 +153,59 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
   const flags = [];
   let fieldsChecked = 0;
 
+  // 1. Compare each extracted document against submitted claim values
+  if (claim && typeof claim === "object" && withExtraction.length >= 1) {
+    for (const { field, claimKey, label, code } of COMPARABLE_FIELDS) {
+      const claimVal = claim[claimKey ?? field];
+      if (!hasMeaningfulValue(claimVal)) continue;
+
+      const docMatches = withExtraction
+        .map((doc, idx) => ({
+          fileName: getDocLabel(doc, idx),
+          value: doc.extractedData[field],
+        }))
+        .filter((entry) => hasMeaningfulValue(entry.value));
+
+      if (docMatches.length === 0) continue;
+
+      fieldsChecked++;
+
+      const mismatchedDocs = docMatches.filter(
+        (entry) => !valuesMatch(claimVal, entry.value, field)
+      );
+
+      if (mismatchedDocs.length > 0) {
+        const values = {
+          "Submitted Claim": formatValue(claimVal, field),
+        };
+        for (const entry of docMatches) {
+          values[entry.fileName] = formatValue(entry.value, field);
+        }
+
+        flags.push({
+          code,
+          field,
+          label,
+          message: `${label} in submitted claim differs from ${mismatchedDocs
+            .map((m) => m.fileName)
+            .join(", ")}`,
+          documents: ["Submitted Claim", ...docMatches.map((m) => m.fileName)],
+          values,
+        });
+      }
+    }
+  }
+
+  // 2. Compare across multiple extracted documents
   if (withExtraction.length >= 2) {
     for (const { field, label, code } of COMPARABLE_FIELDS) {
       const pairs = withExtraction
-        .map((d) => ({
-          fileName: d.name,
+        .map((d, idx) => ({
+          fileName: getDocLabel(d, idx),
           value: d.extractedData[field],
           documentType: d.extractedData.documentType,
         }))
-        .filter((p) => p.value !== null && p.value !== undefined && p.value !== "");
+        .filter((p) => hasMeaningfulValue(p.value));
 
       if (pairs.length < 2) continue;
 
@@ -170,11 +234,11 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
     }
 
     const invoiceEntries = withExtraction
-      .map((d) => ({
-        fileName: d.name,
+      .map((d, idx) => ({
+        fileName: getDocLabel(d, idx),
         invoiceNumber: d.extractedData.invoiceNumber,
       }))
-      .filter((p) => p.invoiceNumber);
+      .filter((p) => hasMeaningfulValue(p.invoiceNumber));
 
     if (invoiceEntries.length >= 2) {
       const seen = {};
@@ -227,7 +291,7 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
           message:
             evidenceComparison.summary ||
             "Potential visual inconsistency across uploaded photos",
-          documents: imageDocs.map((d) => d.name),
+          documents: imageDocs.map((d, idx) => getDocLabel(d, idx)),
           values: {},
         });
       }
@@ -242,7 +306,9 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
     }
   }
 
-  const hasDocComparison = withExtraction.length >= 2;
+  const hasDocComparison =
+    withExtraction.length >= 2 ||
+    (withExtraction.length >= 1 && Boolean(claim && typeof claim === "object"));
   const hasPhotoComparison = Boolean(
     evidenceComparison && ["CONSISTENT", "REVIEW"].includes(evidenceComparison.status)
   );
@@ -303,10 +369,10 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
         ? `${mismatchCount} inconsistency${mismatchCount === 1 ? "" : "ies"} detected.`
         : comparisonError
           ? `Document comparison completed, but photo comparison could not be completed: ${evidenceComparison.summary || "No details were returned."}`
-        : hasDocComparison && hasPhotoComparison
-          ? `All ${fieldsChecked} comparable document field${fieldsChecked === 1 ? "" : "s"} and ${evidenceComparison.photosCompared} photos appear consistent.`
-          : hasPhotoComparison
-            ? `Compared ${evidenceComparison.photosCompared} uploaded photos — no visual inconsistencies flagged.`
-            : `All ${fieldsChecked} comparable field${fieldsChecked === 1 ? "" : "s"} match across ${withExtraction.length} documents.`,
+          : hasDocComparison && hasPhotoComparison
+            ? `All ${fieldsChecked} comparable field${fieldsChecked === 1 ? "" : "s"} and ${evidenceComparison.photosCompared} photos appear consistent.`
+            : hasPhotoComparison
+              ? `Compared ${evidenceComparison.photosCompared} uploaded photos — no visual inconsistencies flagged.`
+              : `All ${fieldsChecked} comparable field${fieldsChecked === 1 ? "" : "s"} appear consistent with the submitted claim and documents.`,
   };
 }

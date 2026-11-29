@@ -1,3 +1,4 @@
+import { useState } from "react";
 import Icon from "../Icon";
 import { Callout, KeyValueList } from "../ui";
 import { toNumber } from "../../lib/format";
@@ -30,8 +31,142 @@ function confidenceLabel(score) {
   return `${pct}% (low)`;
 }
 
+function CopyButton({ value, idKey, copiedKey, onCopy }) {
+  if (!value) return null;
+  const isCopied = copiedKey === idKey;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onCopy(value, idKey)}
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-purple-900/50 text-purple-200 border border-purple-700/40 hover:bg-purple-800/60 hover:text-white transition-colors"
+      title={`Copy ${value}`}
+    >
+      <Icon name="copy" size={11} />
+      <span>{isCopied ? "Copied" : "Copy"}</span>
+    </button>
+  );
+}
+
+function IssuerDetailsBox({ issuer, itemIndex, copiedKey, onCopy }) {
+  if (!issuer || typeof issuer !== "object") return null;
+
+  const name = issuer.name || null;
+  const email = issuer.email || null;
+  const phones = Array.isArray(issuer.phones) ? issuer.phones.filter(Boolean) : [];
+  const hasQrCode = issuer.hasQrCode;
+  const hasSealOrStamp = issuer.hasSealOrStamp;
+
+  const hasAnyIssuerData =
+    Boolean(name) ||
+    Boolean(email) ||
+    phones.length > 0 ||
+    typeof hasQrCode === "boolean" ||
+    typeof hasSealOrStamp === "boolean";
+
+  if (!hasAnyIssuerData) return null;
+
+  return (
+    <div className="mt-2 pt-3 border-t border-white/10 space-y-2.5">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-purple-300">
+          Extracted Issuer &amp; Visual Cues (Verify Manually)
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        {name && (
+          <div className="bg-black/20 rounded-lg px-3 py-2 border border-white/5">
+            <div className="text-[11px] text-purple-400">Issuer / Provider</div>
+            <div className="text-sm font-semibold text-white mt-0.5 break-words">{name}</div>
+          </div>
+        )}
+
+        {email && (
+          <div className="bg-black/20 rounded-lg px-3 py-2 border border-white/5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] text-purple-400">Email</div>
+              <div className="text-xs font-mono text-purple-100 mt-0.5 break-all">{email}</div>
+            </div>
+            <CopyButton
+              value={email}
+              idKey={`email-${itemIndex}-${email}`}
+              copiedKey={copiedKey}
+              onCopy={onCopy}
+            />
+          </div>
+        )}
+      </div>
+
+      {phones.length > 0 && (
+        <div className="bg-black/20 rounded-lg px-3 py-2 border border-white/5 space-y-1.5">
+          <div className="text-[11px] text-purple-400">Phone / Contact Numbers</div>
+          <div className="flex flex-wrap gap-2">
+            {phones.map((phone, pIdx) => (
+              <div
+                key={`${phone}-${pIdx}`}
+                className="inline-flex items-center gap-2 bg-purple-950/60 border border-purple-800/50 rounded-lg px-2.5 py-1"
+              >
+                <span className="text-xs font-mono text-white">{phone}</span>
+                <CopyButton
+                  value={phone}
+                  idKey={`phone-${itemIndex}-${pIdx}-${phone}`}
+                  copiedKey={copiedKey}
+                  onCopy={onCopy}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {(typeof hasQrCode === "boolean" || typeof hasSealOrStamp === "boolean") && (
+        <div className="flex flex-wrap gap-2">
+          {typeof hasQrCode === "boolean" && (
+            <span
+              className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                hasQrCode
+                  ? "bg-amber-950/40 text-amber-200 border-amber-700/40"
+                  : "bg-purple-950/40 text-purple-300 border-purple-800/40"
+              }`}
+            >
+              {hasQrCode ? "QR code spotted — verify via official source" : "No QR code spotted"}
+            </span>
+          )}
+          {typeof hasSealOrStamp === "boolean" && (
+            <span
+              className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                hasSealOrStamp
+                  ? "bg-purple-900/40 text-purple-100 border-purple-600/40"
+                  : "bg-purple-950/40 text-purple-300 border-purple-800/40"
+              }`}
+            >
+              {hasSealOrStamp ? "Seal / stamp spotted — inspect manually" : "No seal / stamp spotted"}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function EvidenceResult({ result }) {
+  const [copiedKey, setCopiedKey] = useState(null);
+
   if (!result) return null;
+
+  async function handleCopy(text, idKey) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(idKey);
+      setTimeout(() => {
+        setCopiedKey((prev) => (prev === idKey ? null : prev));
+      }, 1600);
+    } catch {
+      // Clipboard may be blocked in restricted contexts; ignore silently.
+    }
+  }
 
   if (result.skipped) {
     return (
@@ -111,6 +246,13 @@ export default function EvidenceResult({ result }) {
                   ))}
                 </ul>
               )}
+
+              <IssuerDetailsBox
+                issuer={item.issuer}
+                itemIndex={idx}
+                copiedKey={copiedKey}
+                onCopy={handleCopy}
+              />
 
               <div className="text-xs text-purple-400">
                 Confidence: {confidenceLabel(item.confidenceScore)}
