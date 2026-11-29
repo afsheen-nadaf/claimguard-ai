@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import {
+  extractDocument,
   fetchClaimHistory,
   persistScreeningResult,
   submitClaim,
@@ -396,7 +397,31 @@ export function useScreenings(userId, role) {
       patchCheck(id, key, { status: "running", raw: null, error: null });
 
       try {
-        const raw = await CHECKS[key].run(id, claim, documents);
+        let effectiveDocs = documents;
+        if (key === "consistency" && Array.isArray(documents)) {
+          effectiveDocs = await Promise.all(
+            documents.map(async (doc) => {
+              const isPdf =
+                doc?.type === "application/pdf" ||
+                doc?.contentType === "application/pdf" ||
+                String(doc?.name || doc?.s3Key || "").toLowerCase().endsWith(".pdf");
+              const docKey = doc?.s3Key || doc?.key;
+              if (isPdf && docKey && !doc.extractedData) {
+                try {
+                  const ext = await extractDocument(docKey, "application/pdf");
+                  if (ext?.extractedData) {
+                    return { ...doc, extractedData: ext.extractedData };
+                  }
+                } catch (e) {
+                  console.warn("[useScreenings] Could not extract PDF for consistency:", e);
+                }
+              }
+              return doc;
+            })
+          );
+        }
+
+        const raw = await CHECKS[key].run(id, claim, effectiveDocs);
         const checkResult = {
           status: "done",
           raw,
@@ -405,16 +430,14 @@ export function useScreenings(userId, role) {
           finishedAt: Date.now(),
         };
         patchCheck(id, key, checkResult);
-        if (role === "adjuster" || key === "consistency") {
+        if (role === "adjuster") {
           try {
             await persistScreeningResult(id, key, checkResult);
             patchCheck(id, key, { persistenceSource: "authenticated-client" });
           } catch (error) {
             console.error(`[useScreenings] Could not persist ${key} result:`, error);
             patchCheck(id, key, { persistenceError: error.message });
-            if (role === "adjuster") {
-              toast.error(`${CHECKS[key].title} completed, but its result was not saved to claim history.`);
-            }
+            toast.error(`${CHECKS[key].title} completed, but its result was not saved to claim history.`);
           }
         }
       } catch (error) {
@@ -426,7 +449,7 @@ export function useScreenings(userId, role) {
           finishedAt: Date.now(),
         };
         patchCheck(id, key, checkResult);
-        if (role === "adjuster" || key === "consistency") {
+        if (role === "adjuster") {
           try {
             await persistScreeningResult(id, key, checkResult);
           } catch (persistError) {
@@ -441,7 +464,7 @@ export function useScreenings(userId, role) {
     [patchCheck, role]
   );
 
-  // Auto-run consistency for adjusters when a recently completed claim skipped or missed it
+  // Auto-run consistency for adjusters when a recently completed claim skipped, missed, or lacked PDF extraction
   useEffect(() => {
     if (role !== "adjuster" || !awsFetched) return;
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
@@ -452,7 +475,18 @@ export function useScreenings(userId, role) {
       if (!c) continue;
       const wasSkipped = c.raw?.skipped === true || c.result?.kind === "skipped";
       const neverRan = c.status === "running" && !c.raw && !c.error;
-      if (wasSkipped || neverRan) {
+      const hasPdf = (record.documents || []).some(
+        (d) =>
+          d?.type === "application/pdf" ||
+          String(d?.name || "").toLowerCase().endsWith(".pdf")
+      );
+      const missedPdfExtraction =
+        c.status === "done" &&
+        hasPdf &&
+        Number(c.raw?.documentsAnalyzed || 0) === 0 &&
+        c.persistenceSource !== "authenticated-client";
+
+      if (wasSkipped || neverRan || missedPdfExtraction) {
         runCheck(record.id, "consistency", record.claim, record.documents || []);
       }
     }
