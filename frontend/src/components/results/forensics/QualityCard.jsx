@@ -2,7 +2,7 @@ import { useState } from "react";
 import Icon from "../../Icon";
 import { Callout, KeyValueList, StatusBadge } from "../../ui";
 
-export default function QualityCard({ quality, doc }) {
+export default function QualityCard({ quality, doc, skipped = false }) {
   const [expanded, setExpanded] = useState(true);
 
   const isError = quality?.status === "ERROR";
@@ -54,9 +54,11 @@ export default function QualityCard({ quality, doc }) {
         </div>
         <div className="card-header-actions">
           <StatusBadge
-            state={isError ? "error" : isAvailable ? "pass" : "idle"}
+            state={skipped ? "skipped" : isError ? "error" : isAvailable ? "pass" : "idle"}
             label={
-              isError
+              skipped
+                ? "Skipped"
+                : isError
                 ? "Analyzer error"
                 : isAvailable
                 ? "Completed"

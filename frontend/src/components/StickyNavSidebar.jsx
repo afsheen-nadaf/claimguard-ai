@@ -31,6 +31,10 @@ export default function StickyNavSidebar({
   const scrollToSection = (sectionId) => {
     const element = document.getElementById(sectionId);
     if (element) {
+      const collapsedGroup = element.closest("details");
+      if (collapsedGroup && !collapsedGroup.open) {
+        collapsedGroup.open = true;
+      }
       const offset = 120;
       const elementPosition = element.getBoundingClientRect().top;
       const offsetPosition = elementPosition + window.pageYOffset - offset;

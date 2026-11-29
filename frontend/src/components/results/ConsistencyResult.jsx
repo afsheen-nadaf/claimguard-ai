@@ -67,6 +67,14 @@ export default function ConsistencyResult({ result, status, claim = null, docume
   const totalFiles = result.totalFiles ?? result.totalDocuments;
   const photosDetected = result.photosDetected;
   const isPipelinePlaceholder = result.skipReason === "Not run in background pipeline";
+  const documentPhotoCount = Array.isArray(documents)
+    ? documents.filter((document) => {
+        const type = String(document?.type || document?.contentType || "").toLowerCase();
+        const name = String(document?.originalName || document?.name || "");
+        return type.startsWith("image/") || /\.(jpe?g|png|gif|webp|bmp|heic)$/i.test(name);
+      }).length
+    : 0;
+  const uploadedPhotoCount = Math.max(Number(photosDetected) || 0, documentPhotoCount);
 
   const isSkipped =
     result.kind === "skipped" ||
@@ -84,7 +92,9 @@ export default function ConsistencyResult({ result, status, claim = null, docume
           Document &amp; image consistency skipped.
         </strong>
         <p className="text-purple-200">
-          {result.skipReason || result.message || "There was not enough eligible evidence to compare."}
+          {uploadedPhotoCount === 1
+            ? "Only one image was uploaded, so there was no second image to compare against. Photo-to-photo consistency was skipped."
+            : result.skipReason || result.message || "There was not enough eligible evidence to compare."}
         </p>
         {(totalFiles !== undefined || photosDetected !== undefined) && (
           <p className="text-sm text-purple-300">

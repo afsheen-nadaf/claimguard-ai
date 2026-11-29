@@ -2,7 +2,7 @@ import { useState } from "react";
 import Icon from "../../Icon";
 import { Callout, KeyValueList, StatusBadge } from "../../ui";
 
-export default function CompressionCard({ compression, doc }) {
+export default function CompressionCard({ compression, doc, skipped = false }) {
   const [expanded, setExpanded] = useState(true);
 
   const isError = compression?.status === "ERROR";
@@ -71,9 +71,9 @@ export default function CompressionCard({ compression, doc }) {
         </div>
         <div className="card-header-actions">
           <StatusBadge
-            state={isError ? "error" : isAvailable ? "pass" : "idle"}
+            state={skipped ? "skipped" : isError ? "error" : isAvailable ? "pass" : "idle"}
             label={
-              isError ? "Analyzer error" : isAvailable ? "Completed" : "Awaiting analysis"
+              skipped ? "Skipped" : isError ? "Analyzer error" : isAvailable ? "Completed" : "Awaiting analysis"
             }
           />
           {isAvailable && (

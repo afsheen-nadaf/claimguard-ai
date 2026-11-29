@@ -263,7 +263,9 @@ export default function ResultsPage({ record, onRetry, navigate }) {
 
   const flaggedChecks = checks.filter((c) => c.check.result?.state === "review");
   const passedChecks = checks.filter((c) => c.check.result?.state === "pass");
-  const skippedChecks = checks.filter((c) => c.check.result?.state === "skipped");
+  const skippedChecks = checks.filter(
+    (c) => c.check.result?.state === "skipped" || c.check.result?.kind === "skipped"
+  );
 
   function formatCost(usd) {
     return costCurrency === "INR" ? formatApproxInr(usd) : formatUsd(usd);
@@ -359,6 +361,60 @@ export default function ResultsPage({ record, onRetry, navigate }) {
     { label: "History", icon: "history", href: "/history", onClick: () => navigate("/history") },
     { label: record.id, icon: "file" },
   ];
+
+  function renderCheckSection({ id, check, gradient }) {
+    const { durationMs, tokens: checkTokens } = getCheckTelemetry(check);
+    const isSkippedCheck =
+      check.result?.state === "skipped" || check.result?.kind === "skipped";
+
+    return (
+      <section key={id} id={`section-${id}`} data-section className="mb-12 scroll-mt-32">
+        <div className="flex items-start gap-5 mb-6 pb-5 border-b border-purple-800/30">
+          <div className={`w-14 h-14 rounded-2xl bg-gradient-to-br ${gradient} flex items-center justify-center shadow-xl flex-shrink-0`}>
+            <Icon name={CHECKS[id].icon} size={24} className="text-white" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <h2 className="text-2xl font-bold text-white mb-2 capitalize">{CHECKS[id].title}</h2>
+            <p className="text-sm text-[#f5f0e8] leading-relaxed mb-2.5">
+              {CHECKS[id].description}
+            </p>
+            <div className="flex items-center gap-2 flex-wrap text-xs">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-950/80 text-purple-200 border border-purple-700/40 font-mono">
+                <Icon name="clock" size={12} className="text-purple-400" />
+                <span>
+                  {isSkippedCheck ? "Skipped" : `Runtime: ${formatDuration(durationMs)}`}
+                </span>
+              </span>
+              {checkTokens > 0 && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-950/80 text-purple-200 border border-purple-700/40 font-mono">
+                  <span>Tokens: {checkTokens.toLocaleString()}</span>
+                </span>
+              )}
+            </div>
+          </div>
+          <StatusBadge
+            state={isSkippedCheck ? "skipped" : check.result?.state || check.status}
+            label={isSkippedCheck ? "Skipped" : undefined}
+          />
+        </div>
+        <div className="bg-gradient-to-br from-[#1a1425]/80 to-[#251d33]/60 backdrop-blur-md border border-purple-700/30 rounded-2xl p-8 shadow-xl">
+          {id === "policy" && <PolicyResult result={check.result || {}} policyNumber={claim.policyNumber} />}
+          {id === "duplicate" && <DuplicateResult result={check.result || {}} claimId={record.id} />}
+          {id === "outlier" && <OutlierResult result={check.result || { metrics: {}, details: [] }} claim={claim} />}
+          {id === "forensics" && <ImageForensicsSection record={record} check={check} onRetry={() => onRetry(record, "forensics")} />}
+          {id === "evidence" && <EvidenceResult result={check.result || {}} />}
+          {id === "consistency" && (
+            <ConsistencyResult
+              result={check.result || {}}
+              status={check.status}
+              claim={claim}
+              documents={record.documents}
+            />
+          )}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#0f0b14]">
@@ -665,63 +721,24 @@ export default function ResultsPage({ record, onRetry, navigate }) {
           </section>
 
           {/* Check Sections */}
-          {checks.map(({ id, check, gradient }) => {
-            const { durationMs, tokens: checkTokens } = getCheckTelemetry(check);
-            const isSkippedCheck = check.result?.state === "skipped";
-            return (
-              <section key={id} id={`section-${id}`} data-section className="mb-12 scroll-mt-32">
-                <div className="flex items-start gap-5 mb-6 pb-5 border-b border-purple-800/30">
-                  <div className={`w-14 h-14 rounded-2xl bg-gradient-to-br ${gradient} flex items-center justify-center shadow-xl flex-shrink-0`}>
-                    <Icon name={CHECKS[id].icon} size={24} className="text-white" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <h2 className="text-2xl font-bold text-white mb-2 capitalize">{CHECKS[id].title}</h2>
-                    <p className="text-sm text-[#f5f0e8] leading-relaxed mb-2.5">
-                      {CHECKS[id].description}
-                    </p>
-                    <div className="flex items-center gap-2 flex-wrap text-xs">
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-950/80 text-purple-200 border border-purple-700/40 font-mono">
-                        <Icon name="clock" size={12} className="text-purple-400" />
-                        <span>
-                          {isSkippedCheck ? "Skipped" : `Runtime: ${formatDuration(durationMs)}`}
-                        </span>
-                      </span>
-                      {checkTokens > 0 && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-950/80 text-purple-200 border border-purple-700/40 font-mono">
-                          <span>Tokens: {checkTokens.toLocaleString()}</span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <StatusBadge
-                    state={check.result?.state || check.status}
-                    label={
-                      check.result?.state === "skipped"
-                        ? "Skipped · no images"
-                        : check.result?.kind === "skipped"
-                          ? "Skipped"
-                          : undefined
-                    }
-                  />
+          {checks
+            .filter(
+              ({ check }) =>
+                check.result?.state !== "skipped" && check.result?.kind !== "skipped"
+            )
+            .map(renderCheckSection)}
+          {skippedChecks.length > 0 && (
+            <section id="section-skipped-checks" data-section className="mb-12 scroll-mt-32">
+              <details className="rounded-2xl border border-purple-700/40 bg-[#1a1425]/70">
+                <summary className="cursor-pointer rounded-2xl px-6 py-5 text-lg font-bold text-purple-100 hover:bg-purple-950/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400">
+                  Skipped checks ({skippedChecks.length})
+                </summary>
+                <div className="border-t border-purple-800/40 px-6 pt-6">
+                  {skippedChecks.map(renderCheckSection)}
                 </div>
-                <div className="bg-gradient-to-br from-[#1a1425]/80 to-[#251d33]/60 backdrop-blur-md border border-purple-700/30 rounded-2xl p-8 shadow-xl">
-                  {id === "policy" && <PolicyResult result={check.result || {}} policyNumber={claim.policyNumber} />}
-                  {id === "duplicate" && <DuplicateResult result={check.result || {}} claimId={record.id} />}
-                  {id === "outlier" && <OutlierResult result={check.result || { metrics: {}, details: [] }} claim={claim} />}
-                  {id === "forensics" && <ImageForensicsSection record={record} check={check} onRetry={() => onRetry(record, "forensics")} />}
-                  {id === "evidence" && <EvidenceResult result={check.result || {}} />}
-                  {id === "consistency" && (
-                    <ConsistencyResult
-                      result={check.result || {}}
-                      status={check.status}
-                      claim={claim}
-                      documents={record.documents}
-                    />
-                  )}
-                </div>
-              </section>
-            );
-          })}
+              </details>
+            </section>
+          )}
 
           {/* Pipeline Metrics & Service Cost Breakdown */}
           <section id="section-metrics" data-section className="mb-12 scroll-mt-32">

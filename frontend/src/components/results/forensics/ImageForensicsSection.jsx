@@ -291,7 +291,7 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
             <Icon name="info" size={16} />
             <div>
               <strong>Forensic Takeaways</strong>
-              <ul className="muted small mt-xs">
+              <ul className="small mt-xs">
                 {takeaways.map((tip, idx) => (
                   <li key={idx}>{tip}</li>
                 ))}
@@ -346,11 +346,11 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
         )}
 
         {overview.isSkipped && !isRunning && !isError && (
-          <div className="forensics-pipeline-note">
+          <div className="forensics-pipeline-note note-skipped">
             <Icon name="info" size={16} />
             <div>
-              <strong>No image files uploaded for this claim</strong>
-              <p className="muted small">
+              <strong>Image forensics skipped</strong>
+              <p className="small">
                 The claim contains no JPG, JPEG, or PNG images (or only PDFs). Image forensics was not executed.
               </p>
             </div>
@@ -536,10 +536,10 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
       )}
 
       <div className="forensics-cards-grid mt">
-        <AiGenerationCard aiGeneration={aiGeneration} doc={activeDoc} />
-        <MetadataCard metadata={metadata} doc={activeDoc} />
-        <CompressionCard compression={compression} doc={activeDoc} />
-        <QualityCard quality={quality} doc={activeDoc} />
+        <AiGenerationCard aiGeneration={aiGeneration} doc={activeDoc} skipped={overview.isSkipped} />
+        <MetadataCard metadata={metadata} doc={activeDoc} skipped={overview.isSkipped} />
+        <CompressionCard compression={compression} doc={activeDoc} skipped={overview.isSkipped} />
+        <QualityCard quality={quality} doc={activeDoc} skipped={overview.isSkipped} />
       </div>
 
       <p className="muted small forensics-disclaimer mt">

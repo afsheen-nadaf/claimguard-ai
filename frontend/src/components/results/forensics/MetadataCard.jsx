@@ -2,7 +2,7 @@ import { useState } from "react";
 import Icon from "../../Icon";
 import { Callout, KeyValueList, StatusBadge } from "../../ui";
 
-export default function MetadataCard({ metadata, doc }) {
+export default function MetadataCard({ metadata, doc, skipped = false }) {
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(true);
 
@@ -150,9 +150,9 @@ export default function MetadataCard({ metadata, doc }) {
         </div>
         <div className="card-header-actions">
           <StatusBadge
-            state={isError ? "error" : isAvailable ? "pass" : "idle"}
+            state={skipped ? "skipped" : isError ? "error" : isAvailable ? "pass" : "idle"}
             label={
-              isError ? "Analyzer error" : isAvailable ? "Completed" : "Awaiting analysis"
+              skipped ? "Skipped" : isError ? "Analyzer error" : isAvailable ? "Completed" : "Awaiting analysis"
             }
           />
           {isAvailable && (

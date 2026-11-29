@@ -2,7 +2,7 @@ import { useState } from "react";
 import Icon from "../../Icon";
 import { Callout, KeyValueList, StatusBadge } from "../../ui";
 
-export default function AiGenerationCard({ aiGeneration, doc }) {
+export default function AiGenerationCard({ aiGeneration, doc, skipped = false }) {
   const [expanded, setExpanded] = useState(true);
 
   const isCompleted = Boolean(aiGeneration?.isCompleted && aiGeneration.score != null);
@@ -68,9 +68,11 @@ Deep-learning screening for synthetic AI-generated imagery using abacusai/Smaug-
         </div>
         <div className="card-header-actions">
           <StatusBadge
-            state={isError ? "error" : isCompleted ? (percentage >= 50 ? "review" : "pass") : "idle"}
+            state={skipped ? "skipped" : isError ? "error" : isCompleted ? (percentage >= 50 ? "review" : "pass") : "idle"}
             label={
-              isError
+              skipped
+                ? "Skipped"
+                : isError
                 ? "Analyzer error"
                 : isCompleted
                 ? percentage >= 50
