@@ -8,6 +8,7 @@ from botocore.exceptions import ClientError
 from claimguard_auth import (
     forbidden_response,
     identity_from_event,
+    is_adjuster,
     response,
     unauthorized_response,
 )
@@ -66,14 +67,20 @@ def lambda_handler(event, context):
         "submittedAt": datetime.now(timezone.utc).isoformat(),
         "check": check_result,
     }
+    condition_expression = "attribute_exists(claimId)"
+    condition_values = {}
+    if not is_adjuster(identity):
+        condition_expression += " AND userId = :userId"
+        condition_values[":userId"] = identity["userId"]
+
     try:
         claims_table.update_item(
             Key={"claimId": claim_id.strip()},
             UpdateExpression="SET screeningResults = if_not_exists(screeningResults, :empty)",
-            ConditionExpression="attribute_exists(claimId) AND userId = :userId",
+            ConditionExpression=condition_expression,
             ExpressionAttributeValues={
                 ":empty": {},
-                ":userId": identity["userId"],
+                **condition_values,
             },
         )
         claims_table.update_item(
@@ -82,12 +89,12 @@ def lambda_handler(event, context):
                 "SET screeningResults.#checkKey = :result, "
                 "screeningUpdatedAt = :updatedAt"
             ),
-            ConditionExpression="attribute_exists(claimId) AND userId = :userId",
+            ConditionExpression=condition_expression,
             ExpressionAttributeNames={"#checkKey": check_key},
             ExpressionAttributeValues={
                 ":result": stored_result,
                 ":updatedAt": stored_result["submittedAt"],
-                ":userId": identity["userId"],
+                **condition_values,
             },
         )
     except ClientError as error:
