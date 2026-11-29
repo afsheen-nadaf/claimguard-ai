@@ -24,6 +24,7 @@ const COMPARABLE_FIELDS = [
 ];
 
 const AMOUNT_TOLERANCE = 1.0;
+const MAX_COMPARISON_PHOTOS = 2;
 
 function hasMeaningfulValue(value) {
   if (value === null || value === undefined) return false;
@@ -126,7 +127,7 @@ async function comparePhotosWithBedrock(claimId, claim, imageDocs) {
     };
   }
 
-  const evidence = imageDocs.slice(0, 2).map((doc) => ({
+  const evidence = imageDocs.slice(0, MAX_COMPARISON_PHOTOS).map((doc) => ({
     key: doc.s3Key || doc.key,
     contentType: doc.type || doc.contentType || "image/jpeg",
   }));
@@ -331,7 +332,7 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
           message:
             evidenceComparison.summary ||
             "Potential visual inconsistency across uploaded photos",
-          documents: imageDocs.slice(0, 2).map((d, idx) => getDocLabel(d, idx)),
+          documents: imageDocs.slice(0, MAX_COMPARISON_PHOTOS).map((d, idx) => getDocLabel(d, idx)),
           values: {},
         });
       }
@@ -339,7 +340,7 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
       evidenceComparison = {
         status: "ERROR",
         verdict: "UNCERTAIN",
-        photosCompared: Math.min(imageDocs.length, 2),
+        photosCompared: Math.min(imageDocs.length, MAX_COMPARISON_PHOTOS),
         summary: error.message || "Could not compare photos via Bedrock.",
         observations: [],
       };

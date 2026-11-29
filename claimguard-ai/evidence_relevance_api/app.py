@@ -350,6 +350,7 @@ def lambda_handler(event, context):
     claim_type = str(request.get("claimType", "")).strip()
     incident_description = str(request.get("incidentDescription", "")).strip()
     evidence_items = request.get("evidence")
+    mode = str(request.get("mode", "")).strip().upper()
 
     if not claim_id or not CLAIM_ID_PATTERN.fullmatch(claim_id):
         return response(400, {"error": "Missing or invalid claimId"})
@@ -357,7 +358,7 @@ def lambda_handler(event, context):
     if not claim_type:
         return response(400, {"error": "Missing required field: claimType"})
 
-    if not incident_description:
+    if mode != "CROSS_EVIDENCE_PHOTOS" and not incident_description:
         return response(400, {"error": "Missing required field: incidentDescription"})
 
     if not isinstance(evidence_items, list) or not evidence_items:
@@ -405,8 +406,6 @@ def lambda_handler(event, context):
             "isPdf": is_pdf,
         })
 
-    mode = str(request.get("mode", "")).strip().upper()
-
     bucket = BUCKET_NAME or os.environ.get("CLAIM_PACKETS_BUCKET", "")
     if not bucket:
         return response(500, {"error": "CLAIM_PACKETS_BUCKET configuration missing"})
@@ -449,7 +448,7 @@ def lambda_handler(event, context):
 
         prompt = CROSS_EVIDENCE_PROMPT_TEMPLATE.format(
             claim_type=claim_type,
-            incident_description=incident_description,
+            incident_description=incident_description or "Not provided",
             photo_count=len(loaded_images),
             photo_list=", ".join(img["fileName"] for img in loaded_images),
         )

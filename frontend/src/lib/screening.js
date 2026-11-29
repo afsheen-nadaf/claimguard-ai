@@ -610,6 +610,11 @@ export function interpretConsistency(response) {
   const totalFiles = response.totalFiles ?? response.totalDocuments ?? null;
   const photosDetected = response.photosDetected ?? null;
   const evidenceComparison = response.evidenceComparison || null;
+  const telemetry = {
+    durationMs: response.durationMs ?? response._telemetry?.durationMs ?? null,
+    _telemetry: response._telemetry || null,
+    bedrockTelemetry: response.bedrockTelemetry || response._telemetry?.aws || null,
+  };
 
   if (rawStatus === "SKIPPED") {
     const skipReason =
@@ -631,6 +636,7 @@ export function interpretConsistency(response) {
       totalFiles,
       photosDetected,
       evidenceComparison,
+      ...telemetry,
     };
   }
 
@@ -646,6 +652,7 @@ export function interpretConsistency(response) {
       totalFiles,
       photosDetected,
       evidenceComparison,
+      ...telemetry,
     };
   }
 
@@ -661,6 +668,7 @@ export function interpretConsistency(response) {
       totalFiles,
       photosDetected,
       evidenceComparison,
+      ...telemetry,
     };
   }
 
@@ -676,6 +684,7 @@ export function interpretConsistency(response) {
     totalFiles,
     photosDetected,
     evidenceComparison,
+    ...telemetry,
   };
 }
 

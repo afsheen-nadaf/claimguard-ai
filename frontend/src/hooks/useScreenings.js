@@ -164,8 +164,8 @@ function mergeChecks(existingChecks = {}, incomingChecks = {}) {
     if (
       key === "consistency" &&
       existing &&
-      (existing.status === "running" ||
-        (existing.status === "done" && !existing?.raw?.skipped))
+      ["running", "done", "error"].includes(existing.status) &&
+      !existing?.raw?.skipped
     ) {
       continue;
     }
@@ -393,7 +393,7 @@ export function useScreenings(userId, role) {
       const token = `${id}:${key}`;
       if (inflight.current.has(token)) return;
       inflight.current.add(token);
-      patchCheck(id, key, { status: "running", error: null });
+      patchCheck(id, key, { status: "running", raw: null, error: null });
 
       try {
         const raw = await CHECKS[key].run(id, claim, documents);

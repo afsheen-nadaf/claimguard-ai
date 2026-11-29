@@ -63,6 +63,13 @@ def extract_usage(bedrock_res):
     }
 
 
+def sanitize_document_name(key):
+    stem = PurePosixPath(key).stem or "claim-document"
+    safe_name = re.sub(r"[^A-Za-z0-9\s\-\(\)\[\]]", "-", stem)
+    safe_name = re.sub(r"\s+", " ", safe_name).strip(" .-")[:100]
+    return safe_name or "claim-document"
+
+
 def lambda_handler(event, context):
     started_ms = int(time.time() * 1000)
 
@@ -186,15 +193,7 @@ Do not decide whether fraud occurred. This endpoint only extracts
 information for later validation and human review.
 """
 
-        filename = PurePosixPath(key).name
-        safe_name = re.sub(
-            r"[^A-Za-z0-9\s\-\(\)\[\]]",
-            "_",
-            filename,
-        )[:100] or "claim_document"
-
-        if safe_name.startswith("."):
-            safe_name = "claim_document" + safe_name
+        safe_name = sanitize_document_name(key)
 
         if content_type == "application/pdf":
             document_block = {

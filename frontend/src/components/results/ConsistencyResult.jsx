@@ -47,6 +47,24 @@ function isDifferent(key, a, b) {
     String(b).trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+function formatTelemetryLine(result) {
+  const durationMs = result?.durationMs ?? result?._telemetry?.durationMs;
+  const bedrock = result?.bedrockTelemetry || result?._telemetry?.aws?.bedrock;
+  const parts = [];
+
+  if (typeof durationMs === "number" && Number.isFinite(durationMs)) {
+    parts.push(`Check time: ${Math.round(durationMs)} ms`);
+  }
+  if (bedrock && typeof bedrock === "object") {
+    if (bedrock.modelId) parts.push(`Model: ${bedrock.modelId}`);
+    const inTok = Number(bedrock.inputTokens || 0);
+    const outTok = Number(bedrock.outputTokens || 0);
+    if (inTok || outTok) parts.push(`Tokens: ${inTok} in / ${outTok} out`);
+  }
+
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 export default function ConsistencyResult({ result, status, claim = null, documents = [] }) {
   if (!result) {
     const message = status === "error"
@@ -120,6 +138,7 @@ export default function ConsistencyResult({ result, status, claim = null, docume
     result.status === "INCONCLUSIVE" ||
     result.status === "ERROR" ||
     evidenceComparison?.status === "ERROR";
+  const telemetryLine = formatTelemetryLine(result);
 
   return (
     <div className="space-y-6">
@@ -315,6 +334,12 @@ export default function ConsistencyResult({ result, status, claim = null, docume
             );
           })}
         </div>
+      )}
+
+      {telemetryLine && (
+        <p className="text-xs font-mono text-purple-400">
+          {telemetryLine}
+        </p>
       )}
 
       <p className="text-xs text-purple-400 leading-relaxed">
