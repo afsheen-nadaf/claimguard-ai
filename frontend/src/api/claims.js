@@ -215,7 +215,7 @@ export function extractDocument(key, contentType) {
 export function validateEvidence(claimId, claim, documents = []) {
   const evidence = documents
     .filter((doc) => doc.s3Key)
-    .slice(0, 3)
+    .slice(0, 2)
     .map((doc) => ({
       key: doc.s3Key,
       contentType: doc.type || doc.contentType || "application/octet-stream",

@@ -5,7 +5,7 @@
 //    claim amount, claim type, claimant name, claim number, and duplicate
 //    invoice numbers). Missing/empty fields are treated as unknown, never
 //    as mismatches.
-// 2. When 2+ photos are uploaded, runs a Bedrock cross-evidence photo
+// 2. When 2 photos are uploaded, runs a Bedrock cross-evidence photo
 //    comparison to check whether the photos appear visually consistent
 //    with each other.
 //
@@ -94,23 +94,44 @@ function getDocLabel(doc, index = 0) {
   return doc?.originalName || doc?.name || `Document ${index + 1}`;
 }
 
+function roundMs(ms) {
+  return Number(Math.max(0, ms).toFixed(1));
+}
+
+function attachTiming(payload, startedAt, bedrockTelemetry = null) {
+  const durationMs = roundMs(performance.now() - startedAt);
+  return {
+    ...payload,
+    durationMs,
+    _telemetry: {
+      durationMs,
+      ...(bedrockTelemetry ? { aws: bedrockTelemetry } : {}),
+    },
+    ...(bedrockTelemetry ? { bedrockTelemetry } : {}),
+  };
+}
+
 async function comparePhotosWithBedrock(claimId, claim, imageDocs) {
   if (!ENDPOINTS.validateEvidence) {
     return {
-      status: "ERROR",
-      reason: "Endpoint not configured",
-      photosCompared: 0,
-      verdict: "ERROR",
-      summary: "Cross-evidence photo endpoint is not configured.",
-      observations: [],
+      comparison: {
+        status: "ERROR",
+        reason: "Endpoint not configured",
+        photosCompared: 0,
+        verdict: "ERROR",
+        summary: "Cross-evidence photo endpoint is not configured.",
+        observations: [],
+      },
+      telemetry: null,
     };
   }
 
-  const evidence = imageDocs.slice(0, 3).map((doc) => ({
+  const evidence = imageDocs.slice(0, 2).map((doc) => ({
     key: doc.s3Key || doc.key,
     contentType: doc.type || doc.contentType || "image/jpeg",
   }));
 
+  const reqStart = performance.now();
   const payload = await postJson(ENDPOINTS.validateEvidence, {
     claimId,
     claimType: claim?.claimType || "General",
@@ -118,31 +139,48 @@ async function comparePhotosWithBedrock(claimId, claim, imageDocs) {
     mode: "CROSS_EVIDENCE_PHOTOS",
     evidence,
   });
+  const clientRequestMs = roundMs(performance.now() - reqStart);
+
+  const telemetry = payload?.telemetry
+    ? {
+        ...payload.telemetry,
+        clientRequestMs,
+      }
+    : {
+        clientRequestMs,
+      };
 
   if (payload?.evidenceComparison) {
-    return payload.evidenceComparison;
+    return {
+      comparison: payload.evidenceComparison,
+      telemetry,
+    };
   }
 
   const items = Array.isArray(payload?.evidenceResults) ? payload.evidenceResults : [];
   const hasMismatch = payload?.overallVerdict === "POTENTIAL_MISMATCH";
   return {
-    status: hasMismatch ? "REVIEW" : "CONSISTENT",
-    verdict: hasMismatch ? "POTENTIAL_MISMATCH" : payload?.overallVerdict || "CONSISTENT",
-    photosCompared: items.length || evidence.length,
-    summary:
-      payload?.message ||
-      (hasMismatch
-        ? "Potential visual discrepancies observed across uploaded photos."
-        : `Compared ${items.length || evidence.length} uploaded photos for visual consistency.`),
-    observations: items.map((item) => ({
-      fileName: item.fileName || item.key,
-      verdict: item.verdict || "UNCERTAIN",
-      detail: item.relevanceExplanation || item.detectedContent || "",
-    })),
+    comparison: {
+      status: hasMismatch ? "REVIEW" : "CONSISTENT",
+      verdict: hasMismatch ? "POTENTIAL_MISMATCH" : payload?.overallVerdict || "CONSISTENT",
+      photosCompared: items.length || evidence.length,
+      summary:
+        payload?.message ||
+        (hasMismatch
+          ? "Potential visual discrepancies observed across uploaded photos."
+          : `Compared ${items.length || evidence.length} uploaded photos for visual consistency.`),
+      observations: items.map((item) => ({
+        fileName: item.fileName || item.key,
+        verdict: item.verdict || "UNCERTAIN",
+        detail: item.relevanceExplanation || item.detectedContent || "",
+      })),
+    },
+    telemetry,
   };
 }
 
 export async function runConsistencyCheck(documents = [], claimId = null, claim = null) {
+  const startedAt = performance.now();
   const allDocs = Array.isArray(documents) ? documents : [];
   const withExtraction = allDocs.filter(
     (d) => d.extractedData && typeof d.extractedData === "object"
@@ -262,6 +300,8 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
   }
 
   let evidenceComparison = null;
+  let bedrockTelemetry = null;
+
   if (detectedImages.length >= 2 && imageDocs.length < 2) {
     evidenceComparison = {
       status: "ERROR",
@@ -280,7 +320,9 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
     };
   } else if (imageDocs.length >= 2) {
     try {
-      evidenceComparison = await comparePhotosWithBedrock(claimId, claim, imageDocs);
+      const photoRes = await comparePhotosWithBedrock(claimId, claim, imageDocs);
+      evidenceComparison = photoRes.comparison;
+      bedrockTelemetry = photoRes.telemetry;
       if (evidenceComparison?.verdict === "POTENTIAL_MISMATCH") {
         flags.push({
           code: "CROSS_EVIDENCE_PHOTO_MISMATCH",
@@ -289,7 +331,7 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
           message:
             evidenceComparison.summary ||
             "Potential visual inconsistency across uploaded photos",
-          documents: imageDocs.map((d, idx) => getDocLabel(d, idx)),
+          documents: imageDocs.slice(0, 2).map((d, idx) => getDocLabel(d, idx)),
           values: {},
         });
       }
@@ -297,7 +339,7 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
       evidenceComparison = {
         status: "ERROR",
         verdict: "UNCERTAIN",
-        photosCompared: imageDocs.length,
+        photosCompared: Math.min(imageDocs.length, 2),
         summary: error.message || "Could not compare photos via Bedrock.",
         observations: [],
       };
@@ -320,26 +362,30 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
       ? "No files uploaded"
       : `${allDocs.length} file${allDocs.length === 1 ? "" : "s"} uploaded; ${withExtraction.length} document${withExtraction.length === 1 ? "" : "s"} with extracted data and ${detectedImages.length} photo${detectedImages.length === 1 ? "" : "s"} detected`;
 
-    return {
-      status,
-      ...(status === "SKIPPED" ? { skipReason } : {}),
-      documentsAnalyzed: withExtraction.length,
-      totalDocuments: allDocs.length,
-      totalFiles: allDocs.length,
-      photosDetected: detectedImages.length,
-      flags: [],
-      summary: {
-        documentsWithExtraction: withExtraction.length,
-        comparableFieldsChecked: 0,
-        mismatchesFound: 0,
+    return attachTiming(
+      {
+        status,
+        ...(status === "SKIPPED" ? { skipReason } : {}),
+        documentsAnalyzed: withExtraction.length,
+        totalDocuments: allDocs.length,
+        totalFiles: allDocs.length,
+        photosDetected: detectedImages.length,
+        flags: [],
+        summary: {
+          documentsWithExtraction: withExtraction.length,
+          comparableFieldsChecked: 0,
+          mismatchesFound: 0,
+        },
+        evidenceComparison,
+        message: comparisonError
+          ? evidenceComparison.summary || "Photo comparison could not be completed."
+          : status === "SKIPPED"
+            ? "Not enough uploaded files with extractable document data or photos to compare."
+            : "Consistency comparison could not be completed with the available file data.",
       },
-      evidenceComparison,
-      message: comparisonError
-        ? evidenceComparison.summary || "Photo comparison could not be completed."
-        : status === "SKIPPED"
-          ? "Not enough uploaded files with extractable document data or photos to compare."
-          : "Consistency comparison could not be completed with the available file data.",
-    };
+      startedAt,
+      bedrockTelemetry
+    );
   }
 
   const mismatchCount = flags.length;
@@ -349,28 +395,32 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
       ? "INCONCLUSIVE"
       : "CONSISTENT";
 
-  return {
-    status,
-    documentsAnalyzed: withExtraction.length,
-    totalDocuments: allDocs.length,
-    totalFiles: allDocs.length,
-    photosDetected: detectedImages.length,
-    flags,
-    summary: {
-      documentsWithExtraction: withExtraction.length,
-      comparableFieldsChecked: fieldsChecked,
-      mismatchesFound: mismatchCount,
+  return attachTiming(
+    {
+      status,
+      documentsAnalyzed: withExtraction.length,
+      totalDocuments: allDocs.length,
+      totalFiles: allDocs.length,
+      photosDetected: detectedImages.length,
+      flags,
+      summary: {
+        documentsWithExtraction: withExtraction.length,
+        comparableFieldsChecked: fieldsChecked,
+        mismatchesFound: mismatchCount,
+      },
+      evidenceComparison,
+      message:
+        mismatchCount > 0
+          ? `${mismatchCount} inconsistency${mismatchCount === 1 ? "" : "ies"} detected.`
+          : comparisonError
+            ? `Document comparison completed, but photo comparison could not be completed: ${evidenceComparison.summary || "No details were returned."}`
+            : hasDocComparison && hasPhotoComparison
+              ? `All ${fieldsChecked} comparable field${fieldsChecked === 1 ? "" : "s"} and ${evidenceComparison.photosCompared} photos appear consistent.`
+              : hasPhotoComparison
+                ? `Compared ${evidenceComparison.photosCompared} uploaded photos — no visual inconsistencies flagged.`
+                : `All ${fieldsChecked} comparable field${fieldsChecked === 1 ? "" : "s"} appear consistent with the submitted claim and documents.`,
     },
-    evidenceComparison,
-    message:
-      mismatchCount > 0
-        ? `${mismatchCount} inconsistency${mismatchCount === 1 ? "" : "ies"} detected.`
-        : comparisonError
-          ? `Document comparison completed, but photo comparison could not be completed: ${evidenceComparison.summary || "No details were returned."}`
-          : hasDocComparison && hasPhotoComparison
-            ? `All ${fieldsChecked} comparable field${fieldsChecked === 1 ? "" : "s"} and ${evidenceComparison.photosCompared} photos appear consistent.`
-            : hasPhotoComparison
-              ? `Compared ${evidenceComparison.photosCompared} uploaded photos — no visual inconsistencies flagged.`
-              : `All ${fieldsChecked} comparable field${fieldsChecked === 1 ? "" : "s"} appear consistent with the submitted claim and documents.`,
-  };
+    startedAt,
+    bedrockTelemetry
+  );
 }
