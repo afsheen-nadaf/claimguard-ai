@@ -441,6 +441,23 @@ export function useScreenings(userId, role) {
     [patchCheck, role]
   );
 
+  // Auto-run consistency for adjusters when a recently completed claim skipped or missed it
+  useEffect(() => {
+    if (role !== "adjuster" || !awsFetched) return;
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    for (const record of records) {
+      if (record.screeningStatus !== "COMPLETE") continue;
+      if (record.submittedAt && record.submittedAt < cutoff) continue;
+      const c = record.checks?.consistency;
+      if (!c) continue;
+      const wasSkipped = c.raw?.skipped === true || c.result?.kind === "skipped";
+      const neverRan = c.status === "running" && !c.raw && !c.error;
+      if (wasSkipped || neverRan) {
+        runCheck(record.id, "consistency", record.claim, record.documents || []);
+      }
+    }
+  }, [awsFetched, records, role, runCheck]);
+
   const runPipeline = useCallback(
     async (claimId, claim, documents) => {
       const token = `${claimId}:pipeline`;
