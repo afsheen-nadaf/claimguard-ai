@@ -719,6 +719,12 @@ select:focus option:checked {
 .forensics-pipeline-note p,
 .forensics-pipeline-note ul { color: inherit; }
 .forensics-pipeline-note svg { color: var(--indigo-600); flex-shrink: 0; margin-top: 2px; }
+.forensics-pipeline-note.forensics-takeaways {
+  color: #f5f0e8;
+  background: rgba(245, 240, 232, 0.08);
+  border-color: rgba(245, 240, 232, 0.22);
+}
+.forensics-pipeline-note.forensics-takeaways svg { color: #c4a8ff; }
 .forensics-pipeline-note.note-skipped {
   color: #f5f0e8;
   background: rgba(245, 240, 232, 0.08);

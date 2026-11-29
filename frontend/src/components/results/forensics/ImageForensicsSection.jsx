@@ -287,7 +287,7 @@ export default function ImageForensicsSection({ record, check, onRetry }) {
         </div>
 
         {takeaways.length > 0 && !isRunning && !isError && (
-          <div className="forensics-pipeline-note mt">
+          <div className="forensics-pipeline-note forensics-takeaways mt">
             <Icon name="info" size={16} />
             <div>
               <strong>Forensic Takeaways</strong>
