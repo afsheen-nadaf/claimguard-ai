@@ -153,7 +153,6 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
   const flags = [];
   let fieldsChecked = 0;
 
-  // 1. Compare each extracted document against submitted claim values
   if (claim && typeof claim === "object" && withExtraction.length >= 1) {
     for (const { field, claimKey, label, code } of COMPARABLE_FIELDS) {
       const claimVal = claim[claimKey ?? field];
@@ -196,7 +195,6 @@ export async function runConsistencyCheck(documents = [], claimId = null, claim 
     }
   }
 
-  // 2. Compare across multiple extracted documents
   if (withExtraction.length >= 2) {
     for (const { field, label, code } of COMPARABLE_FIELDS) {
       const pairs = withExtraction

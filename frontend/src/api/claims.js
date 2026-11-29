@@ -47,6 +47,9 @@ export function submitClaim(claimId, claim, documents = []) {
           ...(explicitOriginal && explicitOriginal !== s3Basename
             ? { originalName: explicitOriginal }
             : {}),
+          ...(doc.extractedData && typeof doc.extractedData === "object"
+            ? { extractedData: doc.extractedData }
+            : {}),
         };
       }),
   });

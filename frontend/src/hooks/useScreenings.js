@@ -12,7 +12,9 @@ import { getOriginalFileName, getStoredFileName } from "../lib/claimDisplay";
 
 const STORAGE_KEY = "claimguard_screenings";
 const PAGE_SIZE = 50;
+// Default to backend Step Functions pipeline unless explicitly disabled.
 const USE_PIPELINE = import.meta.env.VITE_USE_PIPELINE !== "false";
+// Everything except browser-only document & image consistency runs in the pipeline.
 const PIPELINE_KEYS = CHECK_ORDER.filter((key) => key !== "consistency");
 
 function storageKey(userId) {
@@ -161,8 +163,9 @@ function mergeChecks(existingChecks = {}, incomingChecks = {}) {
 
     if (
       key === "consistency" &&
-      existing?.status === "done" &&
-      !existing?.raw?.skipped
+      existing &&
+      (existing.status === "running" ||
+        (existing.status === "done" && !existing?.raw?.skipped))
     ) {
       continue;
     }
@@ -455,8 +458,8 @@ export function useScreenings(userId, role) {
         await refreshClaim(claimId);
         if (CHECK_ORDER.includes("consistency")) {
           const found = recordsRef.current.find((r) => r.id === claimId);
-          const latestDocs = found?.documents?.length ? found.documents : documents;
-          await runCheck(claimId, "consistency", claim, latestDocs);
+          const mergedDocs = mergeDocuments(documents, found?.documents || []);
+          await runCheck(claimId, "consistency", claim, mergedDocs);
         }
       } catch (error) {
         PIPELINE_KEYS.forEach((key) =>
