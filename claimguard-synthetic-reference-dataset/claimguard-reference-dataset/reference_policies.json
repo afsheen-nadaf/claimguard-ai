@@ -286,5 +286,23 @@
     "coverageEnd": "2027-04-08",
     "coverageLimitINR": 100000,
     "synthetic": true
+  },
+  {
+    "policyNumber": "POL-AU-100099",
+    "claimType": "Auto",
+    "policyStatus": "ACTIVE",
+    "coverageStart": "2025-11-01",
+    "coverageEnd": "2027-11-01",
+    "coverageLimitINR": 200000,
+    "synthetic": true
+  },
+  {
+    "policyNumber": "POL-PR-100098",
+    "claimType": "Property",
+    "policyStatus": "ACTIVE",
+    "coverageStart": "2025-11-01",
+    "coverageEnd": "2027-11-01",
+    "coverageLimitINR": 250000,
+    "synthetic": true
   }
 ]
