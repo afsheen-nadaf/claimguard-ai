@@ -2,6 +2,7 @@ import json
 import os
 import re
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import boto3
 from botocore.exceptions import ClientError
@@ -28,6 +29,16 @@ CLAIM_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 dynamodb = boto3.resource("dynamodb", region_name=REGION)
 claims_table = dynamodb.Table(TABLE_NAME)
+
+
+def dynamodb_compatible(value):
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, dict):
+        return {key: dynamodb_compatible(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [dynamodb_compatible(item) for item in value]
+    return value
 
 
 def lambda_handler(event, context):
@@ -65,7 +76,7 @@ def lambda_handler(event, context):
     stored_result = {
         "source": "authenticated-client",
         "submittedAt": datetime.now(timezone.utc).isoformat(),
-        "check": check_result,
+        "check": dynamodb_compatible(check_result),
     }
     condition_expression = "attribute_exists(claimId)"
     condition_values = {}
